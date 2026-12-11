@@ -606,7 +606,15 @@ u32 core::finish_frame() {
     dynamic_resume();
     auto &display = pios.display.display;
     if (dynamic.enabled) {
-        run_cycles(frame_cycles);
+        // Frames end on the grid the vblanks keep: frame n at n frames of board time (the wall clock's), whatever
+        // time this one starts at. A frame the host could not run in time is skipped; the cadence never moves.
+        const u64 now_board = std::max(master_cycles, board_at(dynamic.host.counter()));
+        while (frame_event_at <= now_board) {
+            frame_event_at += loop_steps.next();
+            dynamic.frames_skipped++;
+        }
+        run_cycles(frame_event_at - master_cycles);
+        frame_event_at += loop_steps.next();
         if (!stopped.valid) ++frames;
         diagnostics.start_eip_census();
         if (!skip_frame_output && frontend_shows_renderer_display.load(std::memory_order_relaxed)) {

@@ -1585,7 +1585,7 @@ void core::dynamic_refresh_tsc() {
         selected.dynamic_counter = clock.host.counter;
         selected.dynamic_host_work = [](void *opaque, u64 began) { static_cast<core *>(opaque)->dynamic_host_work(began); };
         selected.dynamic_host_work_opaque = this;
-        selected.dynamic_host_work_min = clock.dynamic_grid.compile_allowance;
+        selected.dynamic_host_work_min = clock.dynamic_grid.host_work_min;
         clock.dynamic_grid.tsc_parameters(now, clock.nominal_cpu_hz, dynamic_service.tsc_carry,
                                          selected.dynamic_tsc_counter_start, selected.dynamic_tsc_base,
                                          selected.dynamic_tsc_per_tick);
@@ -1891,12 +1891,9 @@ void core::print_dynamic_census() const {
         static_cast<unsigned long long>(s.slips));
     {
         const auto &g = clock.dynamic_grid;
-        std::fprintf(stderr, "[pc-hybrid] grid: boundaries=%llu stall slips=%llu (%.1f ms) compile slips=%llu (%.1f ms) "
-                     "short frames=%llu (%.1f ms dropped); paced frames=%llu unused budget=%.1f ms interrupt-service runs=%llu "
-                     "waits forgiven=%llu (%.1f ms)\n",
-                     static_cast<unsigned long long>(g.boundaries), static_cast<unsigned long long>(g.slips), g.slipped_board / 1e6,
-                     static_cast<unsigned long long>(g.compile_slips), g.compile_slipped_board / 1e6,
-                     static_cast<unsigned long long>(g.short_frames), g.dropped_board / 1e6,
+        std::fprintf(stderr, "[pc-hybrid] grid: boundaries=%llu; paced frames=%llu unused budget=%.1f ms "
+                     "interrupt-service runs=%llu waits forgiven=%llu (%.1f ms)\n",
+                     static_cast<unsigned long long>(g.boundaries),
                      static_cast<unsigned long long>(s.pacer.frames),
                      clock.nominal_cpu_hz ? s.pacer.unused_cycles * 1e3 / clock.nominal_cpu_hz : 0.0,
                      static_cast<unsigned long long>(s.service_runs), static_cast<unsigned long long>(s.pacer.forgiven),

@@ -294,6 +294,8 @@ struct core final : jsm_system {
         bool timer_stop{};
         u64 lateness_sum{}, lateness_max{}, served{}, served_then_stopped{};
         u64 charge_pending{}, charged_cycles{};
+        // Grid frames the host could not run a frame for (run_frame): the cadence went on without them.
+        u64 frames_skipped{};
         u64 parks{}, park_voids{}, park_wait_ticks{}, park_board{}, slice_served{};
         u64 park_waited{};
         u32 last_park_eip{};

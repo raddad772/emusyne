@@ -484,7 +484,7 @@ void core::dynamic_refresh_tsc() {
     cpu.dynamic_counter = dynamic.host.counter;
     cpu.dynamic_host_work = [](void *opaque, u64 began) { static_cast<core *>(opaque)->dynamic_host_work(began); };
     cpu.dynamic_host_work_opaque = this;
-    cpu.dynamic_host_work_min = dynamic.clock.compile_allowance;
+    cpu.dynamic_host_work_min = dynamic.clock.host_work_min;
     static const u32 floor_shift = [] { // TEMP A/B
         const char *v = test_env("XBOX_TSC_FLOOR");
         return v ? static_cast<u32>(std::atoi(v)) : 0u;
@@ -599,17 +599,13 @@ void core::print_dynamic_census() const {
                      dynamic.park_wait_ticks * 1e3 / dynamic.host.counter_hz, cpu.wait_idle_ticks / 100 / 1e6,
                      static_cast<unsigned long long>(dynamic.park_wakes), static_cast<unsigned long long>(dynamic.park_voids), dynamic.last_park_eip);
     const auto &c = dynamic.clock;
-    std::fprintf(stderr, "[xbox-dynamic] grid: boundaries=%llu stall slips=%llu (%.1f ms) compile slips=%llu (%.1f ms) "
-                 "short frames=%llu (%.1f ms dropped) GPU fence work charged=%llu (%.1f ms between slices, %.1f ms in all)\n",
-                 static_cast<unsigned long long>(c.boundaries), static_cast<unsigned long long>(c.slips),
-                 c.slipped_board * 1e3 / timing_hz, static_cast<unsigned long long>(c.compile_slips),
-                 c.compile_slipped_board * 1e3 / timing_hz, static_cast<unsigned long long>(c.short_frames),
-                 c.dropped_board * 1e3 / timing_hz, static_cast<unsigned long long>(c.charges), c.charged_counter * 1e3 / dynamic.host.counter_hz,
+    std::fprintf(stderr, "[xbox-dynamic] grid: boundaries=%llu, frames skipped=%llu, GPU fence work between slices "
+                 "charged=%llu (%.1f ms; %.1f ms of CPU in all)\n", static_cast<unsigned long long>(c.boundaries),
+                 static_cast<unsigned long long>(dynamic.frames_skipped),
+                 static_cast<unsigned long long>(c.charges), c.charged_counter * 1e3 / dynamic.host.counter_hz,
                  dynamic.charged_cycles * 1e3 / cpu_tick_hz);
-    if (c.wait_slips || gpu_speed.load(std::memory_order_relaxed) > 1)
-        std::fprintf(stderr, "[xbox-dynamic] GPU at %ux the host's: fence waits slipped in slices=%llu (%.1f ms)\n",
-                     gpu_speed.load(std::memory_order_relaxed), static_cast<unsigned long long>(c.wait_slips),
-                     c.wait_slipped_board * 1e3 / timing_hz);
+    if (gpu_speed.load(std::memory_order_relaxed) > 1)
+        std::fprintf(stderr, "[xbox-dynamic] GPU at %ux the host's\n", gpu_speed.load(std::memory_order_relaxed));
     if (dynamic.paced)
         std::fprintf(stderr, "[xbox-dynamic] paced: holds=%llu (%.1f ms, %llu to the event, %llu spun) frames=%llu "
                      "unused budget=%.1f ms interrupt-service runs=%llu waits forgiven=%llu (%.1f ms)\n",

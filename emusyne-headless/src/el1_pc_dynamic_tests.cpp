@@ -364,11 +364,9 @@ void timestamps(context &c) {
 }
 
 // Stalls between slices: events of a 250 us train busy-wait on the host (the machine standing
-// still: a compile, the devices' work). Board time slips over each stall beyond the limit and the
-// frame makes it up, so the guest's RDTSC steps evenly (no step much above the limit) and no event
-// comes due with another, unless the stalls leave a frame too little budget to make them up: then
-// the rest drops at its boundary (board time is the grid's there, always) and events there come
-// due together.
+// still: a compile, the devices' work). Board time is the host's and runs on through each stall, as
+// a real PC's clocks do while its CPU is held up: the guest's RDTSC steps over the stall, and the
+// events due in it come due together when the CPU runs again.
 void stall_event(void *ptr, u64 expected, u64 clock, u32) {
     auto &c = *static_cast<context *>(ptr);
     ++c.events;
@@ -380,10 +378,7 @@ void stall_event(void *ptr, u64 expected, u64 clock, u32) {
     while (el1::guest_counter() < until) {}
 }
 
-enum class budget { holds, runs_out };
-
-
-void stalls(context &c, const char *name, u64 stall_us, u64 every, std::vector<u64> phases, budget expect) {
+void stalls(context &c, const char *name, u64 stall_us, u64 every, std::vector<u64> phases) {
     auto &pc = *c.pc;
     // 0x16D0: MOV DWORD [2000h],0; MOV DWORD [2004h],0; MOV DWORD [2008h],0; RDTSC; MOV EBP,EAX;
     // JMP 0x1700. 0x1700: RDTSC; MOV ECX,EAX; SUB ECX,EBP; MOV EBP,EAX; CMP ECX,[2000h]; JBE +10;
@@ -444,39 +439,22 @@ void stalls(context &c, const char *name, u64 stall_us, u64 every, std::vector<u
     c.stall_count = 0;
     c.stall_frame = g.board_frame;
     c.stall_at = std::move(phases);
-    const u64 slips_before = g.slips, short_before = g.short_frames, dropped_before = g.dropped_board;
     const u64 start = pc.clock.now(), start_counter = pc.clock.host.counter();
-    const size_t first = c.lateness_ns.size();
     const result r = measure(320);
     const u64 board = pc.clock.now(), counter = pc.clock.host.counter();
     c.stall_every = 0;
     c.stall_at.clear();
-    // Board time against real time over the run: on the grid at every boundary, so within a frame
-    // (either way: the run may start or end in a frame still making up a stall).
+    // Board time is the host's: a stall stops the guest CPU, never the clock, so board time keeps to real time over
+    // the run (within a slice either way), and the guest's TSC runs on through each stall as a real PC's does.
     const double real_ms = (counter - start_counter) * 1e3 / static_cast<double>(pc.clock.host.counter_hz);
     const double behind_ms = real_ms - (board - start) / 1e6;
-    const double frame_ms = g.board_frame / 1e6;
-    const u64 short_frames = g.short_frames - short_before;
     std::printf("stalls, %s (%llu us): RDTSC reads=%u largest step=%.1f us (%.1f without stalls); events=%zu "
-                "worst-late=%.1f us (%.1f) bunched=%zu (%zu); grid slips=%llu short frames=%llu dropped=%.1f ms; "
-                "board behind real time by %.2f ms over %.1f ms\n",
+                "worst-late=%.1f us (%.1f) bunched=%zu (%zu); boundaries=%llu; board behind real time by %.2f ms over %.1f ms\n",
                 name, (unsigned long long)stall_us, r.reads, r.step_us, base.step_us, r.events, r.worst / 1000.0,
-                base.worst / 1000.0, r.bunched, base.bunched, (unsigned long long)(g.slips - slips_before),
-                (unsigned long long)short_frames, (g.dropped_board - dropped_before) / 1e6, behind_ms, real_ms);
+                base.worst / 1000.0, r.bunched, base.bunched, (unsigned long long)g.boundaries, behind_ms, real_ms);
     require(c, r.reads > 100 && base.reads > 100, "stalls: the RDTSC loop did not run");
-    require(c, behind_ms > -frame_ms - 1.0 && behind_ms < frame_ms + 1.0, "stalls: board time slipped off the grid");
-    if (expect == budget::holds) {
-        // Each stall shows as the limit (a millisecond of board time) and no more: RDTSC steps at
-        // most that beyond what the run steps without stalls, and only the events within it come
-        // due together (late by at most the limit beyond their lateness without stalls); the
-        // frames make the rest up.
-        require(c, r.step_us < base.step_us + 1200.0, "stalls: RDTSC stepped over a stall");
-        require(c, r.worst < base.worst + 1'200'000,
-                "stalls: an event came later than the stall limit though the frames could make the stalls up");
-        require(c, short_frames == 0, "stalls: a frame dropped board time though it could make its stalls up");
-    } else {
-        require(c, short_frames > 0, "stalls: the frames made up stalls beyond their budget");
-    }
+    require(c, behind_ms > -1.0 && behind_ms < 1.0, "stalls: board time left real time");
+    require(c, r.step_us > stall_us * 0.8, "stalls: the TSC held over a stall instead of running on with board time");
 }
 
 int payload(void *ptr) {
@@ -497,13 +475,12 @@ int payload(void *ptr) {
     idle(c);
     periodic(c);
     timestamps(c);
-    // Two 3 ms stalls a frame, early enough to make up (at most ~1.8x); one across each boundary,
-    // in a frame on its budget (no drop: board time reaches the boundary within the stall's limit);
-    // and 6 ms every 4 ms of board time, beyond any budget (every frame drops its rest).
+    // Two 3 ms stalls a frame, one across each boundary, and 6 ms every 4 ms of board time: board
+    // time keeps to real time through all of them.
     const u64 frame = pc.clock.dynamic_grid.board_frame;
-    stalls(c, "two a frame", 3000, 0, {3'000'000, 8'000'000}, budget::holds);
-    stalls(c, "across each boundary", 3000, 0, {frame - 500'000}, budget::holds);
-    stalls(c, "every 4 ms", 6000, 16, {}, budget::runs_out);
+    stalls(c, "two a frame", 3000, 0, {3'000'000, 8'000'000});
+    stalls(c, "across each boundary", 3000, 0, {frame - 500'000});
+    stalls(c, "every 4 ms", 6000, 16, {});
     return c.failures ? 1 : 0;
 }
 

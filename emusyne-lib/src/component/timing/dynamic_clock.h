@@ -4,116 +4,71 @@
 #include <atomic>
 
 namespace DYNAMIC {
+// Board time on a dynamic clock is the host's counter from the anchor on: frame n falls at the anchor plus n frames
+// of wall time, as a console's or a PC's video refreshes whatever its CPU does. Nothing moves it: a host wait, a
+// compile or a stall costs the guest CPU cycles (it runs fewer in that frame), never board time. Only an anchor
+// (power on, a resume from a pause, a new frame rate) starts the cadence again.
 struct clock {
-    u64 counter_hz{}, board_hz{}, board_frame{}, period_q32{};
-    const std::atomic<u64> *display_refresh{}, *display_period{};
-    i64 display_offset{};
-    u64 anchor_counter{}, anchor_board{}, target_counter{}, target_board{}, segment_end_board{};
+    u64 counter_hz{}, board_hz{}, board_frame{};
+    u64 anchor_counter{}, anchor_board{}, target_counter{}, target_board{};
     bool anchored{};
     u64 epoch_counter{}, epoch_board{};
-    u64 slice_end_counter{}, stall_limit{};
     bool between_slices{};
     bool fresh{};
-    static constexpr u64 max_rate = 4;
-    u64 compile_allowance{}, compile_budget{}, compile_left{}, frame_counter{};
-    u64 slips{}, slipped_board{}, short_frames{}, dropped_board{}, boundaries{};
-    u64 compile_slips{}, compile_slipped_board{};
+    u64 boundaries{};
     u64 charges{}, charged_counter{};
-    u64 wait_slips{}, wait_slipped_board{};
+    // Host work shorter than this inside a slice is not reported (host_work): the CPU's tick is not worth it.
+    u64 host_work_min{};
 
-    void configure(u64 host_hz, u64 board_ticks_hz, u64 frame_board_ticks, u64 frame_hz_num, u64 frame_hz_den) {
+    // Board time runs at board_ticks_hz per second of the host's counter, exactly; a frame is frame_board_ticks of
+    // it (the frame rate's numbers are those ticks' own).
+    void configure(u64 host_hz, u64 board_ticks_hz, u64 frame_board_ticks, u64, u64) {
         counter_hz = host_hz;
         board_hz = board_ticks_hz;
         board_frame = frame_board_ticks;
-        period_q32 = static_cast<u64>((static_cast<unsigned __int128>(host_hz) * frame_hz_den << 32) / frame_hz_num);
-        stall_limit = host_hz / 1000;
-        compile_allowance = host_hz / 4000;
-        compile_budget = host_hz / 250;
+        host_work_min = host_hz / 4000;
     }
 
-    [[nodiscard]] u64 nominal_counter(u64 b) const {
-        return static_cast<u64>((static_cast<unsigned __int128>(b) * period_q32 >> 32) / board_frame);
-    }
-
-    [[nodiscard]] u64 nominal_board(u64 c) const {
-        return static_cast<u64>((static_cast<unsigned __int128>(c) * board_frame << 32) / period_q32);
-    }
-
-    [[nodiscard]] u64 due_counter(u64 b) const { return epoch_counter + nominal_counter(b - epoch_board); }
+    [[nodiscard]] u64 due_counter(u64 b) const { return counter_at(b); }
     void anchor(u64 now, u64 board) {
         anchor_counter = epoch_counter = now;
         anchor_board = epoch_board = board;
-        target_board = segment_end_board = (board / board_frame + 1) * board_frame;
-        target_counter = boundary_counter(now, due_counter(target_board));
+        target_board = (board / board_frame + 1) * board_frame;
+        target_counter = due_counter(target_board);
         anchored = true;
-        slice_end_counter = now;
         between_slices = true;
         fresh = true;
-        frame_counter = now;
-        compile_left = compile_budget;
     }
 
-    [[nodiscard]] u64 board_at(u64 c) const {
-        if (!between_slices || c <= slice_end_counter) return mapped(c);
-        const u64 stopped = std::min(mapped(c), mapped(slice_end_counter) + nominal_board(stall_limit));
-        if (fresh || c < target_counter) return stopped;
-        return std::max(stopped, boundary_before(c).board);
-    }
+    [[nodiscard]] u64 board_at(u64 c) const { return mapped(c); }
 
     [[nodiscard]] u64 mapped(u64 c) const {
-        if (c <= anchor_counter) return anchor_board;
-        if (c < target_counter)
-            return anchor_board + static_cast<u64>(static_cast<unsigned __int128>(c - anchor_counter) *
-                                                   (segment_end_board - anchor_board) / (target_counter - anchor_counter));
-        return target_board + nominal_board(c - target_counter);
+        if (c <= epoch_counter) return epoch_board;
+        return epoch_board + static_cast<u64>(static_cast<unsigned __int128>(c - epoch_counter) * board_hz / counter_hz);
     }
 
+    // The first counter at which board time has reached b (board_at(counter_at(b)) >= b).
     [[nodiscard]] u64 counter_at(u64 b) const {
-        if (b <= anchor_board) return anchor_counter;
-        if (b < segment_end_board)
-            return anchor_counter + static_cast<u64>((static_cast<unsigned __int128>(b - anchor_board) *
-                                                      (target_counter - anchor_counter) + (segment_end_board - anchor_board) - 1) /
-                                                     (segment_end_board - anchor_board));
-        if (b <= target_board) return target_counter;
-        return target_counter + static_cast<u64>(((static_cast<unsigned __int128>(b - target_board) * period_q32 >> 32) +
-                                                  board_frame - 1) / board_frame);
+        if (b <= epoch_board) return epoch_counter;
+        return epoch_counter + static_cast<u64>((static_cast<unsigned __int128>(b - epoch_board) * counter_hz + board_hz - 1) / board_hz);
     }
 
-    [[nodiscard]] bool contracted() const {
-        return nominal_counter(segment_end_board - anchor_board) > target_counter - anchor_counter + 1;
-    }
-
+    // The first slice after an anchor starts the cadence: board time stands where it was anchored until then.
     bool slice_begins(u64 now) {
         if (anchored && fresh) {
-            anchor(now, std::min(board_at(now), anchor_board + nominal_board(stall_limit)));
+            anchor(now, anchor_board);
             between_slices = fresh = false;
             return true;
         }
-        const bool stalled = anchored && between_slices;
-        const u64 seen = board_at(now);
-        if (stalled && now >= target_counter && slice_end_counter < target_counter)
-            segment_end_board = std::min(segment_end_board, mapped(slice_end_counter) + nominal_board(stall_limit));
         between_slices = false;
-        if (!stalled) return false;
-        const bool crossed = advance(now);
-        const u64 before = mapped(now);
-        if (seen == before) return crossed;
-        if (seen < before) {
-            slips++;
-            slipped_board += before - seen;
-        }
-        restart(now, seen);
-        return true;
+        return anchored && advance(now);
     }
 
-    void slice_ends(u64 now) {
-        slice_end_counter = now;
-        between_slices = true;
-    }
+    void slice_ends(u64) { between_slices = true; }
 
+    // Host work between slices (the GPU's fences): counted, as the guest CPU pays for it.
     bool charge(u64 began, u64 now) {
         if (!anchored || fresh || !between_slices || now <= began) return false;
-        slice_end_counter = std::min(now, slice_end_counter + (now - std::max(began, slice_end_counter)));
         charges++;
         charged_counter += now - began;
         return true;
@@ -122,105 +77,42 @@ struct clock {
     bool advance(u64 now) {
         if (now < target_counter) return false;
         do {
-            if (segment_end_board < target_board) {
-                short_frames++;
-                dropped_board += target_board - segment_end_board;
-            }
-            anchor_counter = frame_counter = target_counter;
+            anchor_counter = target_counter;
             anchor_board = target_board;
             target_board += board_frame;
-            segment_end_board = target_board;
-            target_counter = boundary_counter(anchor_counter, due_counter(target_board));
-            compile_left = compile_budget;
+            target_counter = due_counter(target_board);
             boundaries++;
         } while (now >= target_counter);
         return true;
     }
 
-    bool host_work(u64 began, u64 now) {
+    // A compile or a wait inside a slice: board time goes on; only the frame boundaries it crossed are noted.
+    bool host_work(u64, u64 now) {
         if (!anchored || fresh || between_slices) return false;
-        const bool crossed = advance(now);
-        const u64 from = std::max(began + compile_allowance, frame_counter);
-        const u64 excess = now > from ? std::min(now - from, compile_left) : 0;
-        if (!excess) return crossed;
-        const u64 seen = mapped(now - excess), before = mapped(now);
-        if (seen >= before) return crossed;
-        compile_left -= excess;
-        compile_slips++;
-        compile_slipped_board += before - seen;
-        restart(now, seen);
-        return true;
+        return advance(now);
     }
 
-    bool slip(u64 from, u64 now) {
-        if (!anchored || fresh || between_slices) return false;
-        const bool crossed = advance(now);
-        from = std::max(from, frame_counter);
-        if (now <= from) return crossed;
-        const u64 seen = mapped(from), before = mapped(now);
-        if (seen >= before) return crossed;
-        wait_slips++;
-        wait_slipped_board += before - seen;
-        restart(now, seen);
-        return true;
-    }
+    bool slip(u64, u64 now) { return host_work(0, now); }
 
+    // The guest's TSC from here: at the board's rate, never stepping back from what it has shown (carry); one shown
+    // ahead of board time runs slower until it meets the board at the next frame boundary.
     void tsc_parameters(u64 now, u64 tsc_hz, u64 carry, u64 &start, u64 &base, u64 &per_tick) const {
         const auto tsc = [&](u64 b) { return static_cast<u64>(static_cast<unsigned __int128>(b) * tsc_hz / board_hz); };
         start = now;
         const u64 board_tsc = tsc(board_at(now));
         if (carry <= board_tsc || now >= target_counter) {
             base = std::max(board_tsc, carry);
-            per_tick = static_cast<u64>((static_cast<unsigned __int128>(segment_end_board - anchor_board) * tsc_hz << 32) /
-                                        (static_cast<unsigned __int128>(board_hz) * (target_counter - anchor_counter)));
+            per_tick = static_cast<u64>((static_cast<unsigned __int128>(tsc_hz) << 32) / counter_hz);
             return;
         }
         base = carry;
-        const u64 meet = tsc(segment_end_board);
+        const u64 meet = tsc(target_board);
         per_tick = meet > carry ? static_cast<u64>((static_cast<unsigned __int128>(meet - carry) << 32) / (target_counter - now)) : 0;
         if (tsc_floor_shift && counter_hz)
             per_tick = std::max(per_tick, static_cast<u64>((static_cast<unsigned __int128>(tsc_hz) << 32) / counter_hz) >>
                                               tsc_floor_shift);
     }
     u32 tsc_floor_shift{};
-
-private:
-    struct boundary { u64 counter, board; };
-    [[nodiscard]] boundary boundary_before(u64 c) const {
-        boundary at{target_counter, target_board};
-        for (;;) {
-            const u64 next = boundary_counter(at.counter, due_counter(at.board + board_frame));
-            if (next > c) return at;
-            at = {next, at.board + board_frame};
-        }
-    }
-
-    [[nodiscard]] u64 boundary_counter(u64 previous, u64 nominal) const {
-        if (!display_refresh || !display_period) return nominal;
-        const u64 last = display_refresh->load(std::memory_order_acquire);
-        const u64 period = display_period->load(std::memory_order_acquire);
-        if (!last || !period) return nominal;
-        const u64 frame = period_q32 >> 32;
-        const u64 step = std::max<u64>(1, (frame + period / 2) / period) * period;
-        if (step * 100 < frame * 95 || step * 100 > frame * 105) return nominal;
-        const i64 refresh = static_cast<i64>(last) + display_offset, p = static_cast<i64>(step);
-        const i64 wanted = static_cast<i64>(nominal);
-        i64 k = (wanted - refresh) / p;
-        if (wanted - refresh - k * p < 0) --k;
-        if (2 * (wanted - refresh - k * p) >= p) ++k;
-        const i64 at = refresh + k * p;
-        return at > static_cast<i64>(previous) ? static_cast<u64>(at) : nominal;
-    }
-
-    void restart(u64 now, u64 seen) {
-        anchor_counter = now;
-        anchor_board = seen;
-        if (seen >= target_board) {
-            target_board = (seen / board_frame + 1) * board_frame;
-            target_counter = std::max(boundary_counter(now, due_counter(target_board)), now + 1);
-        }
-        segment_end_board = std::min(target_board, seen + max_rate * nominal_board(target_counter - now));
-    }
 };
 
 struct pacer {

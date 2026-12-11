@@ -1,7 +1,6 @@
-// DYNAMIC::clock's grid of frame boundaries: boundary n is due at the epoch plus n frames, whatever
-// a host display did to the ones before.
+// DYNAMIC::clock: board time is the host's counter from the anchor on. Frame boundary n is due at the epoch plus n
+// frames of wall time, and nothing the host does (waits, compiles, stalls between slices, work charged) moves it.
 #include <algorithm>
-#include <atomic>
 #include <cstdio>
 #include "component/timing/dynamic_clock.h"
 
@@ -11,83 +10,77 @@ void check(bool ok, const char *what) {
     if (!ok) { ++failures; std::printf("FAIL %s\n", what); }
 }
 
-// A minute of boundaries against a display refreshing every `period` ns, its stamps `jitter` ns
-// off by turns: the last one is due within a refresh of the epoch plus 3600 frames.
-void minute(const char *name, u64 period, u64 jitter) {
+// A minute of boundaries: the last one is due at the epoch plus 3600 frames, to the tick.
+void minute() {
     constexpr u64 hz = 1'000'000'000, frames = 3600;
     DYNAMIC::clock clock;
     clock.configure(hz, hz, hz / 60, 60, 1);
-    std::atomic<u64> refresh{0}, refresh_period{period};
-    if (period) {
-        clock.display_refresh = &refresh;
-        clock.display_period = &refresh_period;
-    }
     const u64 epoch = 5'000'000;
-    if (period) refresh = epoch / period * period;
     clock.anchor(epoch, 0);
     u64 shortest = ~u64{0}, longest = 0, last = clock.target_counter;
     for (u64 n = 1; n < frames; ++n) {
-        const u64 now = clock.target_counter;
-        if (period) {
-            u64 stamp = now / period * period;
-            if (jitter && stamp >= jitter) stamp = n & 1 ? stamp + jitter : stamp - jitter;
-            refresh = stamp;
-        }
-        clock.advance(now);
-        const u64 gap = clock.target_counter - last;
-        shortest = std::min(shortest, gap);
-        longest = std::max(longest, gap);
+        clock.advance(clock.target_counter);
+        shortest = std::min(shortest, clock.target_counter - last);
+        longest = std::max(longest, clock.target_counter - last);
         last = clock.target_counter;
     }
-    const u64 due = epoch + 60 * hz;
-    const u64 off = last > due ? last - due : due - last;
-    std::printf("%s: boundary %llu at %.3f s (due %.3f s), frames %.2f..%.2f ms\n", name,
-                (unsigned long long)frames, double(last - epoch) / 1e9, double(due - epoch) / 1e9,
-                double(shortest) / 1e6, double(longest) / 1e6);
+    std::printf("a minute: boundary %llu at %.6f s, frames %.4f..%.4f ms\n", (unsigned long long)frames,
+                double(last - epoch) / 1e9, double(shortest) / 1e6, double(longest) / 1e6);
     check(clock.boundaries == frames - 1, "every boundary is passed once");
-    check(off <= std::max<u64>(period, 1'000) + jitter, name);
+    check(last == epoch + frames * (hz / 60), "the last boundary is due 3600 frames after the epoch, to the tick");
+    for (u64 b = 1; b < 4'000'000; b += 997)
+        if (clock.board_at(clock.counter_at(b)) < b || (clock.counter_at(b) > epoch && clock.board_at(clock.counter_at(b) - 1) >= b)) {
+            check(false, "counter_at is the first counter at which board time reaches a board time");
+            break;
+        }
 }
 
-// Host work charged to a slice (charge) lets the next slice start see board time past the boundary the
-// clock heads for, when the display's refresh puts that boundary late: the clock anchors there and keeps a
-// frame ahead of it, its segment never ending behind its anchor.
-void charged_slices(const char *name, u64 period) {
-    constexpr u64 hz = 1'000'000'000;
-    for (u64 gap = 1'000'000; gap < 30'000'000; gap += 500'000) {
-        DYNAMIC::clock clock;
-        clock.configure(hz, hz, hz / 60, 60, 1);
-        std::atomic<u64> refresh{0}, refresh_period{period};
-        clock.display_refresh = &refresh;
-        clock.display_period = &refresh_period;
-        u64 now = 5'000'000;
-        refresh = now / period * period;
-        clock.anchor(now, 0);
+// Board time configured as the Xbox does (its rate the host's; the vblanks step through it at 60000/1001 or 50 a
+// second) or as the PC does (60 frames a second of its own board ticks): slices with stalls between them (up to
+// 40 ms), waits and compiles inside them and work charged between them, and board time is still the host's counter
+// from where the first slice began, and the frame boundaries due where they were.
+void pinned(const char *name, u64 host_hz, u64 board_hz, u64 frame_board, u64 num, u64 den) {
+    DYNAMIC::clock clock;
+    clock.configure(host_hz, board_hz, frame_board, num, den);
+    u64 now = host_hz / 200;
+    clock.anchor(now, 0);
+    now += host_hz / 50; // the first slice comes later than the anchor: the cadence starts with it
+    clock.slice_begins(now);
+    const u64 epoch = now;
+    const auto want = [&](u64 c) { return static_cast<u64>(static_cast<unsigned __int128>(c - epoch) * board_hz / host_hz); };
+    (void)num;
+    (void)den;
+    u64 worst = 0;
+    for (int s = 0; s < 6000; ++s) {
+        const u64 began = now;
+        now += host_hz / 333;
+        if (s % 7 == 0) clock.host_work(began, now);
+        if (s % 5 == 0) clock.slip(began + host_hz / 2000, now);
+        clock.slice_ends(now);
+        const u64 ended = now;
+        now += s % 11 == 0 ? host_hz / 25 : host_hz / 5000;
+        clock.charge(ended, now);
         clock.slice_begins(now);
-        for (int s = 0; s < 200; ++s) {
-            now += 3'000'000;
-            refresh = now / period * period;
-            clock.slice_ends(now);
-            const u64 began = now;
-            now += s % 3 == 0 ? gap : 200'000;
-            refresh = now / period * period;
-            clock.charge(began, now);
-            clock.slice_begins(now);
-            if (clock.segment_end_board < clock.anchor_board || clock.target_board <= clock.anchor_board) {
-                check(false, name);
-                return;
-            }
-        }
+        const u64 got = clock.board_at(now), w = want(now);
+        worst = std::max(worst, got > w ? got - w : w - got);
     }
+    const u64 frames = clock.target_board / frame_board;
+    const u64 due = epoch + static_cast<u64>((static_cast<unsigned __int128>(frames) * frame_board * host_hz + board_hz - 1) / board_hz);
+    const u64 boundary_off = clock.target_counter > due ? clock.target_counter - due : due - clock.target_counter;
+    std::printf("%s: board time off the host's by at most %llu ticks over %.1f s; boundary %llu off by %llu\n", name,
+                (unsigned long long)worst, double(now - epoch) / double(host_hz), (unsigned long long)frames,
+                (unsigned long long)boundary_off);
+    check(worst <= 1, name);
+    check(boundary_off <= 1, "the frame boundaries stay where the cadence put them");
 }
 }
 
 int main() {
-    minute("no display", 0, 0);
-    minute("60 Hz display, stamps 0.4 ms off by turns", 16'666'667, 400'000);
-    minute("57.5 Hz display", 17'391'304, 0);
-    minute("120 Hz display", 8'333'333, 0);
-    charged_slices("charged slices against a 57.5 Hz display keep the clock's target ahead of its anchor", 17'391'304);
-    charged_slices("charged slices against a 62.5 Hz display keep the clock's target ahead of its anchor", 16'000'000);
+    minute();
+    pinned("Xbox NTSC, ns counter", 1'000'000'000, 1'000'000'000, 16'683'333, 1'000'000'000, 16'683'333);
+    pinned("Xbox PAL, ns counter", 1'000'000'000, 1'000'000'000, 20'000'000, 1'000'000'000, 20'000'000);
+    pinned("Xbox NTSC, 10 MHz counter", 10'000'000, 1'000'000'000, 16'683'333, 1'000'000'000, 16'683'333);
+    pinned("PC, 60 frames a second", 10'000'000, 1'000'000'000, 1'000'000'000 / 60, 60, 1);
     std::printf("dynamic grid: %u failures\n", failures);
     return failures ? 1 : 0;
 }
