@@ -87,7 +87,7 @@ int main(int argc, char **argv)
         const i32 status = run_save_tool(argc, argv);
         if (status >= 0) return status;
         std::fprintf(stderr, "usage: %s --fatx-ls X.qcow2 [E:/PATH] | --fatx-check X.qcow2 [LETTER] | "
-                             "--fatx-copy SRC.qcow2 C:/PATH DST.qcow2 C:/PATH | "
+                             "--fatx-copy SRC.qcow2 C:/PATH DST.qcow2 C:/PATH | --fatx-put X.qcow2 HOST_FOLDER E:/PATH | "
                              "--saves-list X.qcow2 [ARCHIVE] | --saves-icons X.qcow2 DIR | --saves-backup X.qcow2 [ARCHIVE] | "
                              "--saves-restore X.qcow2 MANIFEST [--replace|--keep-both] | "
                              "--saves-export X.qcow2 E:/UDATA/TITLE[/SAVE] OUT.zip [--title-data] | "

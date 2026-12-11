@@ -104,6 +104,44 @@ bool copy_tree(fatx::volume &src, const std::string &from, fatx::volume &dst, co
     return true;
 }
 
+// Copies a host folder's files and folders into a FATX path, replacing files already there (--fatx-put).
+bool put_tree(const std::filesystem::path &from, fatx::volume &dst, const std::string &to, const fatx::times &stamps,
+              u32 depth, u32 &files, std::string &error) {
+    if (depth > 32) {
+        error = from.string() + " is nested too deeply";
+        return false;
+    }
+    std::error_code ec;
+    for (const std::filesystem::directory_entry &e : std::filesystem::directory_iterator(from, ec)) {
+        const std::string name = e.path().filename().string();
+        if (!fatx::valid_name(name)) {
+            error = e.path().string() + ": not a valid FATX name";
+            return false;
+        }
+        const std::string b = to.empty() ? name : to + "/" + name;
+        if (e.is_directory()) {
+            fatx::entry there;
+            if (!dst.stat(b, there) && !dst.make_directory(b, stamps)) {
+                error = b + ": " + dst.error();
+                return false;
+            }
+            if (!put_tree(e.path(), dst, b, stamps, depth + 1, files, error)) return false;
+            continue;
+        }
+        std::FILE *f = std::fopen(e.path().string().c_str(), "rb");
+        std::vector<u8> bytes(static_cast<size_t>(e.file_size(ec)));
+        const bool read = f && std::fread(bytes.data(), 1, bytes.size(), f) == bytes.size();
+        if (f) std::fclose(f);
+        if (!read || !dst.write_file(b, bytes, stamps, 0)) {
+            error = e.path().string() + ": " + (read ? dst.error() : std::string("can't read it"));
+            return false;
+        }
+        ++files;
+    }
+    if (ec) error = from.string() + ": " + ec.message();
+    return !ec;
+}
+
 std::vector<std::string> take_discs(i32 &argc, char **argv) {
     std::vector<std::string> places;
     i32 kept = 0;
@@ -231,6 +269,41 @@ i32 run_save_tool(i32 argc, char **argv) {
         std::printf("copied %u files\n", files);
         const fatx::check_report report = dst.check();
         print_report(to_letter, report);
+        return report.clean() ? 0 : 1;
+    }
+    if (tool == "--fatx-put") {
+        if (argc < 5) return -1;
+        std::string to;
+        const char letter = split_drive(argv[4], to);
+        bool in_use = false;
+        std::string note;
+        const std::unique_ptr<qcow2::image> target = qcow2_host::open_disk(disk_path, true, note, error, in_use);
+        if (!target || !target->writable()) {
+            std::fprintf(stderr, "put failed: %s\n", error.empty() ? note.c_str() : error.c_str());
+            return 1;
+        }
+        fatx::qcow2_io target_io(*target);
+        fatx::volume dst;
+        if (!dst.open_partition(target_io, letter)) {
+            std::fprintf(stderr, "put failed: %s\n", dst.error().c_str());
+            return 1;
+        }
+        const std::time_t now = std::time(nullptr);
+        const std::tm local = *std::localtime(&now);
+        const u32 stamp = fatx::encode_time({static_cast<u32>(local.tm_year + 1900), static_cast<u32>(local.tm_mon + 1),
+                                             static_cast<u32>(local.tm_mday), static_cast<u32>(local.tm_hour),
+                                             static_cast<u32>(local.tm_min), static_cast<u32>(local.tm_sec)});
+        const fatx::times stamps{stamp, stamp, stamp};
+        fatx::entry there;
+        u32 files = 0;
+        if ((!to.empty() && !dst.stat(to, there) && !dst.make_directories(to, stamps)) ||
+            !put_tree(argv[3], dst, to, stamps, 0, files, error) || !dst.flush() || !target->flush()) {
+            std::fprintf(stderr, "put failed: %s\n", error.empty() ? dst.error().c_str() : error.c_str());
+            return 1;
+        }
+        std::printf("put %u files\n", files);
+        const fatx::check_report report = dst.check();
+        print_report(letter, report);
         return report.clean() ? 0 : 1;
     }
     const bool writes = tool == "--saves-restore" || tool == "--saves-import";
