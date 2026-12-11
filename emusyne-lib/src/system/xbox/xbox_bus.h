@@ -296,6 +296,9 @@ struct core final : jsm_system {
         u64 charge_pending{}, charged_cycles{};
         // Frames whose end had passed as their run began (run_frame): they returned at once, catching up.
         u64 frames_caught_up{}, frames_let_go{};
+        // Vblanks by how late they were raised against their due time on the wall clock: under 0.25 ms, then each
+        // bucket to twice the last (0.5, 1, 2, ... 32 ms), the last over 32 ms; and the latest.
+        u64 vblank_late[9]{}, vblank_late_max{};
         u64 parks{}, park_voids{}, park_wait_ticks{}, park_board{}, slice_served{};
         u64 park_waited{};
         u32 last_park_eip{};

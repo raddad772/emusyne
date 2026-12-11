@@ -29,7 +29,16 @@ void core::advance_gpu(u64 now) {
     if (!gpu_vblank_at) gpu_vblank_at = vblank_steps.next();
     const bool sealed = dynamic.enabled && gpu.renderer_displays();
     bool vblanked = false;
+    const u64 counter_now = dynamic.enabled && gpu_vblank_at <= now ? dynamic.host.counter() : 0;
     while (gpu_vblank_at <= now) {
+        if (counter_now) {
+            const u64 due = dynamic.clock.counter_at(gpu_vblank_at), late = counter_now > due ? counter_now - due : 0;
+            const u64 quarter = std::max<u64>(1, dynamic.host.counter_hz / 4000);
+            u32 bucket = 0;
+            for (u64 edge = quarter; bucket < 8 && late >= edge; edge *= 2) ++bucket;
+            dynamic.vblank_late[bucket]++;
+            dynamic.vblank_late_max = std::max(dynamic.vblank_late_max, late);
+        }
         if (gpu.title_paces_flips) keep_title_flip_interval();
         gpu.vblank(!sealed);
         vblanked = true;

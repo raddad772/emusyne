@@ -606,6 +606,16 @@ void core::print_dynamic_census() const {
                  static_cast<f64>(c.suspended_counter) / static_cast<f64>(c.counter_hz),
                  static_cast<unsigned long long>(c.charges), c.charged_counter * 1e3 / dynamic.host.counter_hz,
                  dynamic.charged_cycles * 1e3 / cpu_tick_hz);
+    {
+        const auto &l = dynamic.vblank_late;
+        std::fprintf(stderr, "[xbox-dynamic] vblanks raised late by: <0.25 ms %llu, <0.5 %llu, <1 %llu, <2 %llu, <4 %llu, "
+                     "<8 %llu, <16 %llu, <32 %llu, more %llu; latest %.2f ms\n", static_cast<unsigned long long>(l[0]),
+                     static_cast<unsigned long long>(l[1]), static_cast<unsigned long long>(l[2]),
+                     static_cast<unsigned long long>(l[3]), static_cast<unsigned long long>(l[4]),
+                     static_cast<unsigned long long>(l[5]), static_cast<unsigned long long>(l[6]),
+                     static_cast<unsigned long long>(l[7]), static_cast<unsigned long long>(l[8]),
+                     dynamic.vblank_late_max * 1e3 / dynamic.host.counter_hz);
+    }
     if (gpu_speed.load(std::memory_order_relaxed) > 1)
         std::fprintf(stderr, "[xbox-dynamic] GPU at %ux the host's\n", gpu_speed.load(std::memory_order_relaxed));
     if (dynamic.paced)
