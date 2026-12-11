@@ -433,10 +433,23 @@ struct core final : jsm_system {
         return true;
     }
     u64 frame_event_at{};
-    // A frame is one field of the TV encoder's mode: 50 Hz for 625-line PAL, 60 for every other mode (NTSC's
-    // 59.94 taken as 60). The encoder's lines-a-field registers (84h, 86h bit 7) say which (encoder_written).
+    // A frame is one field of the TV encoder's mode: 50 Hz for 625-line PAL, and for every other mode NTSC's field
+    // rate, 60000/1001 Hz (the rate the encoder's 525-line modes imply; not measured on a console). The encoder's
+    // lines-a-field registers (84h, 86h bit 7) say which (encoder_written).
     u32 frame_hz{60};
-    u64 frame_cycles{timing_hz / 60};
+    u64 frame_cycles{timing_hz * 1001 / 60000}; // a frame's whole board ticks; frame_steps carry the rest
+    // Successive frames' lengths in board ticks, exact over time: whole ticks, and a remainder of part/parts a
+    // frame carried until it makes a tick (NTSC: 16683333, 16683333, 16683334).
+    struct frame_steps {
+        u64 whole{timing_hz * 1001 / 60000}, part{timing_hz * 1001 % 60000}, parts{60000}, carried{};
+        u64 next() {
+            carried += part;
+            if (carried < parts) return whole;
+            carried -= parts;
+            return whole + 1;
+        }
+    };
+    frame_steps vblank_steps{}, loop_steps{};
     void set_frame_rate(u32 hz);
     void encoder_written(u8 reg);
     stop_record stopped{};

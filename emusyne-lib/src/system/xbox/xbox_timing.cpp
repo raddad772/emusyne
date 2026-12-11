@@ -496,8 +496,10 @@ void core::dynamic_refresh_tsc() {
 
 void core::set_frame_rate(u32 hz) {
     frame_hz = hz;
-    frame_cycles = timing_hz / hz;
-    pios.display.display.fps = hz; // the frontend paces by it
+    const u64 num = hz == 50 ? 50 : 60000, den = hz == 50 ? 1 : 1001;
+    frame_cycles = timing_hz * den / num;
+    vblank_steps = loop_steps = {frame_cycles, timing_hz * den % num, num, 0};
+    pios.display.display.fps = static_cast<double>(num) / static_cast<double>(den); // the frontend paces by it
 }
 
 void core::encoder_written(u8 reg) {
@@ -520,13 +522,13 @@ void core::dynamic_resume() {
     // The encoder's frame rate changed (set_frame_rate): the clock's frames follow from here.
     const bool reframed = clock.anchored && clock.board_frame != frame_cycles;
     if (!clock.anchored) {
-        clock.configure(dynamic.host.counter_hz, timing_hz, frame_cycles, frame_hz, 1);
+        clock.configure(dynamic.host.counter_hz, timing_hz, frame_cycles, timing_hz, frame_cycles);
         dynamic.pacer.nominal_hz = cpu_tick_hz;
         clock.anchor(counter, master_cycles);
         dynamic_refresh_tsc();
     } else if (resumed || reframed) {
         const u64 board = std::max(master_cycles, board_at(resumed ? dynamic.suspend_counter : counter));
-        if (reframed) clock.configure(dynamic.host.counter_hz, timing_hz, frame_cycles, frame_hz, 1);
+        if (reframed) clock.configure(dynamic.host.counter_hz, timing_hz, frame_cycles, timing_hz, frame_cycles);
         clock.anchor(counter, board);
         dynamic_refresh_tsc();
         if (resumed) dynamic.slips++;

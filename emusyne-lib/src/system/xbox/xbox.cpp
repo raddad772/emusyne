@@ -388,7 +388,7 @@ void core::reset() {
     gpu_vblank_at = 0;
     gpu_renderer_poll_at = 0;
     set_frame_rate(60); // the encoder's registers clear below
-    frame_event_at = frame_cycles;
+    frame_event_at = loop_steps.next();
     host_boot = {};
     lpc_boot = {};
     dram_pci = {};
@@ -619,7 +619,7 @@ u32 core::finish_frame() {
     if (frame_event_at <= master_cycles) frame_event_at = master_cycles + frame_cycles;
     run_cycles(frame_event_at - master_cycles);
     dsp_join();
-    frame_event_at += frame_cycles;
+    frame_event_at += loop_steps.next();
     if (!stopped.valid) ++frames;
     diagnostics.start_eip_census();
     if (!skip_frame_output) {

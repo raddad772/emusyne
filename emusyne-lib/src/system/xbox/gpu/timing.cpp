@@ -26,14 +26,14 @@ void core::advance_gpu(u64 now) {
     }
     gpu.ptimer.advance(now, gpu.timer_clock_hz(), timing_hz);
     // Masking does not stop the vblank latch.
-    if (!gpu_vblank_at) gpu_vblank_at = frame_cycles;
+    if (!gpu_vblank_at) gpu_vblank_at = vblank_steps.next();
     const bool sealed = dynamic.enabled && gpu.renderer_displays();
     bool vblanked = false;
     while (gpu_vblank_at <= now) {
         if (gpu.title_paces_flips) keep_title_flip_interval();
         gpu.vblank(!sealed);
         vblanked = true;
-        gpu_vblank_at += frame_cycles;
+        gpu_vblank_at += vblank_steps.next();
     }
     if (vblanked && pull_job.on) pull_job_judge();
     if (gpu_pull_due && gpu_pull_due <= now) { // TEMP
