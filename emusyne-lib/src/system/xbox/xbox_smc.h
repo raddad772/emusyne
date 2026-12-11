@@ -36,7 +36,11 @@ struct core {
     void tray_moved(bool open) { if (open && !reset_on_eject) eject_reset_held = true; }
     // Interrupt enable mask, command 0x1a.
     u8 interrupt_enable{};
+    // Fan mode, command 05h: 0 automatic, 1 the speed written to 06h (0 to 50). Command 10h reads the speed in force.
     u8 fan_mode{}, fan_speed{}, led_mode{}, led_sequence{}, error_register{};
+    // Commands 09h and 0Ah read the CPU's and the board's temperatures in degrees Celsius, and 10h the fan's speed
+    // when the fan runs automatic. Chosen, not measured on a console: an idle console's plausible values.
+    static constexpr u8 cpu_celsius = 45, board_celsius = 35, automatic_fan_speed = 20;
     u8 version_index{};
     u8 ram_failures{}, ram_population{};
     bool failures_written{}, population_written{}, ram_report_submitted{}, ram_report_passed{};
