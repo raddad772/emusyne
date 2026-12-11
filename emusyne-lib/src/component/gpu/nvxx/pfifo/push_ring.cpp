@@ -114,6 +114,14 @@ void core::guard_ring_lap(u32 put, bool written, u32 last) {
     size_t reports = 0;
     for (size_t n = 0; n < reports_before; ++n)
         if (completions[n].what == deferred_completion::kind::report) reports = n + 1;
+    // On the dynamic clock the console's GPU takes a PUT at once and the CPU runs on, its vblank on time: the fences
+    // lapped over are released without waiting for the renderer to draw the reports before them. Those reports stay
+    // pending, watched; one the guest reads waits for its count then.
+    if (hand_over_by_progress) {
+        for (size_t n = 0; n < reports; ++n)
+            if (completions[n].what == deferred_completion::kind::report) completions[n].passed = true;
+        reports = 0;
+    }
     const u64 retired = completions_retired;
     complete_through(reports);
     count -= std::min<u64>(count, completions_retired - retired);

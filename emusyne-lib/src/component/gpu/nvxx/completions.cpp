@@ -109,6 +109,12 @@ void core::settle_reports(u64 begin, u64 end, report_access access) {
     if (!count) return;
     const u64 first = (std::max(begin, report) - report) / 4, last = (std::min(end, report + 16) - 1 - report) / 4;
     const u8 dwords = static_cast<u8>((2u << last) - (1u << first));
+    bool passed = false;
+    for (size_t n = 0; n < count && !passed; ++n) passed = completions[n].passed;
+    if (passed) {
+        complete_through(count);
+        return;
+    }
     if (access != report_access::write && hand_over_by_progress) {
         const u64 number = completions_retired + count - 1;
         if (number != looked_report || !(looked_dwords & dwords)) {

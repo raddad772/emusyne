@@ -649,6 +649,9 @@ private:
         u32 ring_epoch{}, ring_at{};
         u64 ring_lap{};
         bool released{};
+        // A report a fence after it was released over before it was drawn: the guest has seen the GPU pass it, so a
+        // read of it waits for its count (settle_reports) instead of finding it as it is.
+        bool passed{};
         // Where it writes, from its DMA object as the method ran: a later rewrite of the object moves no completion
         // already issued. placed false: the object did not hold the bytes, and nothing is written.
         dma_address at{};
