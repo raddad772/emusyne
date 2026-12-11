@@ -900,8 +900,21 @@ std::string AppSettings::resolved_path(const std::string &stored) const
 {
     if (stored.empty()) return stored;
     const std::filesystem::path path(stored);
-    if (!path.is_relative()) return stored;
-    return (std::filesystem::path(ini_folder_path()) / path).lexically_normal().string();
+    const std::filesystem::path folder(ini_folder_path());
+    if (path.is_relative()) return (folder / path).lexically_normal().string();
+    std::error_code ec;
+    if (m_mode != ProfileMode::Portable || std::filesystem::exists(path, ec)) return stored;
+    // Named in full by a portable install since moved or renamed: the same file in the install's folder now, found
+    // by the path's last parts (the longest that is there).
+    const std::filesystem::path inside = path.relative_path();
+    const std::vector<std::filesystem::path> parts(inside.begin(), inside.end());
+    for (size_t first = 1; first < parts.size(); ++first) {
+        std::filesystem::path tail;
+        for (size_t at = first; at < parts.size(); ++at) tail /= parts[at];
+        const std::filesystem::path moved = (folder / tail).lexically_normal();
+        if (std::filesystem::exists(moved, ec)) return moved.string();
+    }
+    return stored;
 }
 
 void AppSettings::note_used(jsm::systems sys, const char *path)
@@ -1658,13 +1671,13 @@ std::string AppSettings::get_xbox_hard_disk() const
 {
     if (!m_ini.has("xbox_hard_disk")) return {};
     auto section = m_ini.get("xbox_hard_disk");
-    return section.has("path") ? section.get("path") : std::string();
+    return section.has("path") ? resolved_path(section.get("path")) : std::string();
 }
 void AppSettings::set_xbox_hard_disk(const std::string &path)
 {
     const std::string kept = usage_path(path.c_str());
     if (kept.find_first_of("\r\n") != std::string::npos || kept == get_xbox_hard_disk()) return;
-    if (!kept.empty()) m_ini["xbox_hard_disk"]["path"] = kept;
+    if (!kept.empty()) m_ini["xbox_hard_disk"]["path"] = stored_path(kept);
     else if (m_ini.has("xbox_hard_disk")) m_ini["xbox_hard_disk"].remove("path");
     save();
 }
@@ -1673,7 +1686,7 @@ bool AppSettings::disk_listed(const char *section, const std::string &path) cons
     if (path.empty() || !m_ini.has(section)) return false;
     const std::string wanted = usage_path(path.c_str());
     for (const auto &entry : m_ini.get(section))
-        if (entry.second == wanted) return true;
+        if (entry.second == wanted || resolved_path(entry.second) == wanted) return true;
     return false;
 }
 void AppSettings::note_disk(const char *section_name, const std::string &path)
@@ -1683,7 +1696,7 @@ void AppSettings::note_disk(const char *section_name, const std::string &path)
     auto &section = m_ini[section_name];
     size_t index = 0;
     while (section.has(std::to_string(index))) ++index;
-    section[std::to_string(index)] = kept;
+    section[std::to_string(index)] = stored_path(kept);
     save();
 }
 bool AppSettings::xbox_disk_made_here(const std::string &path) const { return disk_listed("xbox_made_disks", path); }
@@ -2808,7 +2821,7 @@ std::string AppSettings::get_resource_binding_path(jsm::systems system, const ch
     if (!mode || !get_hardware_catalog().find_launch_resource(*mode, {slot_id})) return {};
     const std::string section = resource_section(mode->id.value);
     if (!m_ini.has(section) || !m_ini.get(section).has(slot_id)) return {};
-    return m_ini.get(section).get(slot_id);
+    return resolved_path(m_ini.get(section).get(slot_id));
 }
 
 bool AppSettings::set_resource_binding_path(jsm::systems system, const char *slot_id, const char *path) {
@@ -2819,7 +2832,7 @@ bool AppSettings::set_resource_binding_path(jsm::systems system, const char *slo
     if (!path || !path[0]) {
         if (m_ini.has(section)) m_ini[section].remove(slot_id);
     } else {
-        m_ini[section][slot_id] = path;
+        m_ini[section][slot_id] = stored_path(path);
     }
     save();
     return true;
