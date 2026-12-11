@@ -295,7 +295,7 @@ struct core final : jsm_system {
         u64 lateness_sum{}, lateness_max{}, served{}, served_then_stopped{};
         u64 charge_pending{}, charged_cycles{};
         // Frames whose end had passed as their run began (run_frame): they returned at once, catching up.
-        u64 frames_caught_up{};
+        u64 frames_caught_up{}, frames_let_go{};
         u64 parks{}, park_voids{}, park_wait_ticks{}, park_board{}, slice_served{};
         u64 park_waited{};
         u32 last_park_eip{};

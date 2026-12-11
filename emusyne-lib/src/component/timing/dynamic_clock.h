@@ -7,7 +7,9 @@ namespace DYNAMIC {
 // Board time on a dynamic clock is the host's counter from the anchor on: frame n falls at the anchor plus n frames
 // of wall time, as a console's or a PC's video refreshes whatever its CPU does. Nothing moves it: a host wait, a
 // compile or a stall costs the guest CPU cycles (it runs fewer in that frame), never board time. Only an anchor
-// (power on, a resume from a pause, a new frame rate) starts the cadence again.
+// (power on, a resume from a pause, a new frame rate) starts the cadence again, or a suspension: the machine's thread
+// not seen for longer than suspend_limit (the host asleep, the process stopped) is not a slow host, and board time
+// goes on from where it stood, the cadence's phase kept.
 struct clock {
     u64 counter_hz{}, board_hz{}, board_frame{};
     u64 anchor_counter{}, anchor_board{}, target_counter{}, target_board{};
@@ -17,6 +19,7 @@ struct clock {
     bool fresh{};
     u64 boundaries{};
     u64 charges{}, charged_counter{};
+    u64 seen_counter{}, suspend_limit{}, suspensions{}, suspended_counter{};
     // Host work shorter than this inside a slice is not reported (host_work): the CPU's tick is not worth it.
     u64 host_work_min{};
 
@@ -27,6 +30,20 @@ struct clock {
         board_hz = board_ticks_hz;
         board_frame = frame_board_ticks;
         host_work_min = host_hz / 4000;
+        suspend_limit = host_hz / 2;
+    }
+
+    // A gap since the machine's thread was last seen longer than suspend_limit: the counter's mapping moves on by it.
+    void resume_after_suspension(u64 now) {
+        if (anchored && !fresh && seen_counter && now > seen_counter && now - seen_counter > suspend_limit) {
+            const u64 gap = now - seen_counter;
+            epoch_counter += gap;
+            anchor_counter += gap;
+            target_counter += gap;
+            suspensions++;
+            suspended_counter += gap;
+        }
+        seen_counter = now;
     }
 
     [[nodiscard]] u64 due_counter(u64 b) const { return counter_at(b); }
@@ -38,6 +55,7 @@ struct clock {
         anchored = true;
         between_slices = true;
         fresh = true;
+        seen_counter = 0;
     }
 
     [[nodiscard]] u64 board_at(u64 c) const { return mapped(c); }
@@ -58,13 +76,18 @@ struct clock {
         if (anchored && fresh) {
             anchor(now, anchor_board);
             between_slices = fresh = false;
+            seen_counter = now;
             return true;
         }
+        resume_after_suspension(now);
         between_slices = false;
         return anchored && advance(now);
     }
 
-    void slice_ends(u64) { between_slices = true; }
+    void slice_ends(u64 now) {
+        resume_after_suspension(now);
+        between_slices = true;
+    }
 
     // Host work between slices (the GPU's fences): counted, as the guest CPU pays for it.
     bool charge(u64 began, u64 now) {

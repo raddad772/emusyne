@@ -599,9 +599,11 @@ void core::print_dynamic_census() const {
                      dynamic.park_wait_ticks * 1e3 / dynamic.host.counter_hz, cpu.wait_idle_ticks / 100 / 1e6,
                      static_cast<unsigned long long>(dynamic.park_wakes), static_cast<unsigned long long>(dynamic.park_voids), dynamic.last_park_eip);
     const auto &c = dynamic.clock;
-    std::fprintf(stderr, "[xbox-dynamic] grid: boundaries=%llu, frames caught up=%llu, GPU fence work between slices "
-                 "charged=%llu (%.1f ms; %.1f ms of CPU in all)\n", static_cast<unsigned long long>(c.boundaries),
-                 static_cast<unsigned long long>(dynamic.frames_caught_up),
+    std::fprintf(stderr, "[xbox-dynamic] grid: boundaries=%llu, frames caught up=%llu (let go %llu), suspensions=%llu "
+                 "(%.1f s), GPU fence work between slices charged=%llu (%.1f ms; %.1f ms of CPU in all)\n",
+                 static_cast<unsigned long long>(c.boundaries), static_cast<unsigned long long>(dynamic.frames_caught_up),
+                 static_cast<unsigned long long>(dynamic.frames_let_go), static_cast<unsigned long long>(c.suspensions),
+                 static_cast<f64>(c.suspended_counter) / static_cast<f64>(c.counter_hz),
                  static_cast<unsigned long long>(c.charges), c.charged_counter * 1e3 / dynamic.host.counter_hz,
                  dynamic.charged_cycles * 1e3 / cpu_tick_hz);
     if (gpu_speed.load(std::memory_order_relaxed) > 1)

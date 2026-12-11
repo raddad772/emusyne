@@ -73,6 +73,43 @@ void pinned(const char *name, u64 host_hz, u64 board_hz, u64 frame_board, u64 nu
     check(worst <= 1, name);
     check(boundary_off <= 1, "the frame boundaries stay where the cadence put them");
 }
+
+// A gap of 100 ms between slices is a slow host: board time is the wall clock's through it. One of 2 s is a
+// suspension (the host asleep): board time goes on from where it stood, the frame boundaries' phase kept, nothing owed.
+void suspension(u64 host_hz, u64 board_hz, u64 frame_board) {
+    DYNAMIC::clock clock;
+    clock.configure(host_hz, board_hz, frame_board, 0, 0);
+    u64 now = host_hz;
+    clock.anchor(now, 0);
+    clock.slice_begins(now);
+    const u64 epoch = now;
+    for (int s = 0; s < 100; ++s) {
+        now += host_hz / 1000;
+        clock.slice_ends(now);
+        clock.slice_begins(now);
+    }
+    clock.slice_ends(now);
+    now += host_hz / 10;
+    clock.slice_begins(now);
+    const u64 wall = static_cast<u64>(static_cast<unsigned __int128>(now - epoch) * board_hz / host_hz);
+    check(clock.board_at(now) == wall && !clock.suspensions, "a 100 ms stall stays on the wall clock");
+    const u64 before = clock.board_at(now), phase = clock.target_counter - now;
+    clock.slice_ends(now);
+    now += host_hz * 2;
+    clock.slice_begins(now);
+    std::printf("suspension: board %.3f s after a 2 s gap at %.3f s, %llu suspension(s); next boundary %.3f ms ahead\n",
+                double(clock.board_at(now)) / double(board_hz), double(before) / double(board_hz),
+                (unsigned long long)clock.suspensions, double(clock.target_counter - now) * 1e3 / double(host_hz));
+    check(clock.suspensions == 1 && clock.board_at(now) == before, "a 2 s gap is a suspension: board time stands");
+    check(clock.target_counter - now == phase, "the frame boundaries keep their phase over a suspension");
+    now += host_hz / 1000;
+    clock.slice_ends(now);
+    check(clock.board_at(now) == before + board_hz / 1000, "board time runs on from there");
+    // A gap inside a slice (the host asleep while the guest ran) is one too.
+    now += host_hz * 3;
+    clock.slice_ends(now);
+    check(clock.suspensions == 2, "a 3 s gap inside a slice is a suspension");
+}
 }
 
 int main() {
@@ -81,6 +118,8 @@ int main() {
     pinned("Xbox PAL, ns counter", 1'000'000'000, 1'000'000'000, 20'000'000, 1'000'000'000, 20'000'000);
     pinned("Xbox NTSC, 10 MHz counter", 10'000'000, 1'000'000'000, 16'683'333, 1'000'000'000, 16'683'333);
     pinned("PC, 60 frames a second", 10'000'000, 1'000'000'000, 1'000'000'000 / 60, 60, 1);
+    suspension(1'000'000'000, 733'333'333, 12'233'333);
+    suspension(10'000'000, 1'000'000'000, 1'000'000'000 / 60);
     std::printf("dynamic grid: %u failures\n", failures);
     return failures ? 1 : 0;
 }
