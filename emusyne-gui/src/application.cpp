@@ -925,7 +925,7 @@ void reconcile_follow_plugs(full_system &fsys, const AppSettings &settings, cons
     // A plug nothing wants any more goes, if it is still what was plugged. The title's microphone stays.
     std::vector<full_system::follow_plug> leaving;
     std::erase_if(fsys.auto_plugged, [&](const auto &entry) {
-        if (entry.second.for_title) return false;
+        if (entry.second.for_title || entry.second.card) return false;
         const int port = entry.second.port;
         if (port >= 1 && port <= 4 && (want_controller[port] || want_gun[port])) return false;
         leaving.push_back(entry.second);
@@ -953,6 +953,14 @@ void reconcile_follow_plugs(full_system &fsys, const AppSettings &settings, cons
         std::printf("\n[peripherals] port %d: %s plugged in for the %s that uses the port\n", number,
                     std::string(type->id.value).c_str(), want_gun[number] ? "mouse" : "keyboard or pad");
         if (fsys.capture_layout(after)) fsys.note_auto_plug(before, after, number);
+    }
+    // An empty Xbox controller slot whose card is remembered gets a memory unit holding it, in every game and at the
+    // dashboard: a card stays in its slot until it is ejected.
+    for (const imgui_emusyne_app::memory_unit_slot &slot : xbox_memory_unit_slots(fsys)) {
+        if (slot.unit || slot.other || fsys.xbox_last_card(slot.slot_id.c_str()).empty()) continue;
+        if (!set_port(slot.controller, slot.port_id, "xbox.memory_unit")) continue;
+        fsys.auto_plugged[slot.path] = {"xbox.memory_unit", 0, false, true};
+        std::printf("\n[peripherals] %s: a memory unit plugged in for the card the slot had last\n", slot.path.c_str());
     }
     // A title played with a microphone gets its device in a free expansion slot where no microphone is, unless the
     // user took it out for this game. Never in place of what a slot holds.
@@ -11836,9 +11844,10 @@ void imgui_emusyne_app::render_media_window()
                     if (ImGui::MenuItem("Choose File...")) {
                         dialog_filter_list filters = slot_filters(pio);
                         std::string spath = start_path(cur);
-                        const char *p = tinyfd_openFileDialog(dlg, spath.c_str(), filters.count(), filters.data(),
-                            nullptr, 0);
-                        if (p) { load_slot = &pio; load_choice = p; }
+                        std::string answer;
+                        const char *p = ui_script_answer(answer) ? answer.c_str()
+                            : tinyfd_openFileDialog(dlg, spath.c_str(), filters.count(), filters.data(), nullptr, 0);
+                        if (p && p[0]) { load_slot = &pio; load_choice = p; }
                     }
                     if (ImGui::BeginMenu("Recent")) {
                         bool any = false;
@@ -11872,7 +11881,7 @@ void imgui_emusyne_app::render_media_window()
         if (pio.kind == HID_CART_PORT) idx = ++cur_cart;
         else if (pio.kind == HID_DISC_DRIVE) idx = ++cur_disc;
         else if (pio.kind == HID_AUDIO_CASSETTE) idx = ++cur_cass;
-        else if (pio.kind == HID_REMOVABLE_STORAGE)
+        else if (pio.kind == HID_REMOVABLE_STORAGE && fsys->sys->kind != jsm::systems::XBOX)
             idx = ++cur_mem;
         else continue;
 
@@ -11937,8 +11946,12 @@ void imgui_emusyne_app::render_media_window()
                     dialog_filter_list filters = slot_filters(pio);
                     const std::string path = start_path(loaded);
                     const std::string title = std::string(label) + " " + slot_label(pio, idx);
-                    const char *choice = tinyfd_openFileDialog(title.c_str(), path.c_str(), filters.count(), filters.data(), nullptr, 0);
-                    if (choice) load_media_into_slot(pio, choice);
+                    std::string choice; // a UI script's answer (ui_script_answer), else the dialog's
+                    if (!ui_script_answer(choice)) {
+                        const char *picked = tinyfd_openFileDialog(title.c_str(), path.c_str(), filters.count(), filters.data(), nullptr, 0);
+                        choice = picked ? picked : "";
+                    }
+                    if (!choice.empty()) load_media_into_slot(pio, choice.c_str());
                 }
             };
 
@@ -12111,6 +12124,45 @@ void imgui_emusyne_app::render_media_window()
         }
 
         ImGui::PopID();
+    }
+
+    // ── Xbox memory units: each controller slot's card, in and out by hand ──
+    for (const memory_unit_slot &slot : memory_unit_slots()) {
+        if (!first_section) ImGui::Spacing();
+        first_section = false;
+        ImGui::SeparatorText(("Memory unit: " + slot.label).c_str());
+        ImGui::PushID(slot.label.c_str());
+        const std::string card = memory_card_path(slot);
+        if (slot.other) {
+            ImGui::TextDisabled("%.*s plugged in", static_cast<int>(slot.other->label.size()), slot.other->label.data());
+        } else {
+            if (card.empty()) ImGui::TextDisabled("(empty)");
+            else {
+                const std::string name = display_filename_from_path(card);
+                ImGui::TextUnformatted(name.c_str(), name.c_str() + name.size());
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", card.c_str());
+            }
+            std::string error;
+            if (ImGui::Button("Insert...")) {
+                const std::string path = choose_memory_card(slot, false);
+                if (!path.empty() && !insert_memory_card(slot, path, false, error)) memory_card_error = error;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("New...")) {
+                const std::string path = choose_memory_card(slot, true);
+                if (!path.empty() && !insert_memory_card(slot, path, true, error)) memory_card_error = error;
+            }
+            if (!card.empty()) {
+                ImGui::SameLine();
+                if (ImGui::Button("Eject")) eject_memory_card(slot);
+            }
+        }
+        ImGui::PopID();
+    }
+    if (!memory_card_error.empty()) {
+        ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%s", memory_card_error.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("OK##memory_card_error")) memory_card_error.clear();
     }
 
     // ── Shared folder ───────────────────────────────────────────────────────
@@ -12540,6 +12592,128 @@ void imgui_emusyne_app::render_machine_configuration_window()
         ImGui::EndTable();
     }
     ImGui::End();
+}
+
+std::vector<imgui_emusyne_app::memory_unit_slot> imgui_emusyne_app::memory_unit_slots() const {
+    return fsys ? xbox_memory_unit_slots(*fsys) : std::vector<memory_unit_slot>{};
+}
+
+std::vector<imgui_emusyne_app::memory_unit_slot> xbox_memory_unit_slots(const full_system &machine_owner) {
+    using memory_unit_slot = imgui_emusyne_app::memory_unit_slot;
+    const full_system *fsys = &machine_owner;
+    std::vector<memory_unit_slot> out;
+    if (!fsys->sys || fsys->sys->kind != jsm::systems::XBOX || !fsys->machine || !fsys->machine->devices)
+        return out;
+    const emulation_session &session = *fsys->machine->devices;
+    const auto child_on = [&](device_instance_id parent, std::string_view port) -> const device_instance * {
+        for (const device_relationship &relationship : session.relationships())
+            if (relationship.relation != DR_contained && relationship.parent_id == parent && relationship.port_id == port)
+                return session.find_device(relationship.child_id);
+        return nullptr;
+    };
+    const std::vector<physical_io_device *> pios = fsys->live_pios();
+    for (int n = 1; n <= 4; ++n) {
+        const device_instance *pad = child_on(fsys->machine->root_device_id, "controller." + std::to_string(n));
+        if (!pad || !pad->type) continue;
+        for (const device_port_description &port : pad->type->ports) {
+            if (!port.id.value.starts_with("slot.")) continue;
+            memory_unit_slot slot;
+            slot.controller = pad->id;
+            slot.port_id = std::string(port.id.value);
+            slot.label = "Controller " + std::to_string(n) + ", slot " + (port.id.value == "slot.2" ? "B" : "A");
+            slot.slot_id = std::to_string(n) + (port.id.value == "slot.2" ? "B" : "A");
+            slot.path = "controller." + std::to_string(n) + "/" + slot.port_id;
+            if (const device_instance *in = child_on(pad->id, port.id.value)) {
+                for (physical_io_device *pio : pios) {
+                    if (pio->kind != HID_REMOVABLE_STORAGE) continue;
+                    const device_interface_instance *interface = session.find_interface(HID_REMOVABLE_STORAGE, pio);
+                    if (interface && interface->owner_id == in->id) slot.unit = pio;
+                }
+                if (!slot.unit) slot.other = in->type;
+            }
+            out.push_back(std::move(slot));
+        }
+    }
+    return out;
+}
+
+std::string imgui_emusyne_app::memory_card_path(const memory_unit_slot &slot) const {
+    if (!slot.unit || !fsys->removable_storage_mounted(*slot.unit)) return {};
+    return fsys->media_display_path(*slot.unit);
+}
+
+bool imgui_emusyne_app::insert_memory_card(const memory_unit_slot &slot, const std::string &path, bool create,
+                                           std::string &error) {
+    std::error_code ec;
+    if (path.empty()) return false;
+    if (create && std::filesystem::exists(path, ec)) {
+        error = "A new card never replaces a file: choose a new name.";
+        return false;
+    }
+    if (!create && !std::filesystem::is_regular_file(path, ec)) {
+        error = "No card file at " + path + ".";
+        return false;
+    }
+    if (slot.other) {
+        error = "The slot holds a " + std::string(slot.other->label) + ": unplug it first.";
+        return false;
+    }
+    memory_unit_slot target = slot;
+    if (!target.unit) {
+        // Not kept in the game's port layout: the card's slot brings its unit in every game (reconcile_follow_plugs).
+        bool plugged = false;
+        {
+            EmuThread::Guard guard(emu_thread);
+            plugged = apply_port_device_type(slot.controller, slot.port_id, "xbox.memory_unit");
+        }
+        if (!plugged) {
+            error = "A memory unit could not be plugged into " + slot.label + ".";
+            return false;
+        }
+        fsys->auto_plugged[slot.path] = {"xbox.memory_unit", 0, false, true};
+        for (const memory_unit_slot &now : memory_unit_slots())
+            if (now.controller == slot.controller && now.port_id == slot.port_id) target = now;
+        if (!target.unit) {
+            error = "The memory unit in " + slot.label + " was not found.";
+            return false;
+        }
+    }
+    EmuThread::Guard guard(emu_thread);
+    if (!fsys->mount_removable_storage(*target.unit, path.c_str())) {
+        error = "The card " + path + " could not be opened.";
+        return false;
+    }
+    return true;
+}
+
+void imgui_emusyne_app::eject_memory_card(const memory_unit_slot &slot) {
+    if (!slot.unit) return;
+    EmuThread::Guard guard(emu_thread);
+    fsys->eject_removable_storage(*slot.unit);
+}
+
+std::string imgui_emusyne_app::choose_memory_card(const memory_unit_slot &slot, bool create) {
+    std::string answer;
+    if (ui_script_answer(answer)) return answer;
+    dialog_filter_list filters;
+    filters.add("*.bin");
+    filters.finish(false);
+    const std::string current = memory_card_path(slot);
+    const std::string dir = fsys->removable_storage_dir();
+    const char *picked = nullptr;
+    if (create) {
+        const std::string start = (std::filesystem::path(dir) / "Memory Unit.bin").string();
+        picked = tinyfd_saveFileDialog(("New memory unit card for " + slot.label).c_str(), start.c_str(),
+                                       filters.count(), filters.data(), nullptr);
+    } else {
+        const std::string start = current.empty() ? dir + "/" : current;
+        picked = tinyfd_openFileDialog(("Memory unit card for " + slot.label).c_str(), start.c_str(), filters.count(),
+                                       filters.data(), nullptr, 0);
+    }
+    if (!picked || !picked[0]) return {};
+    std::string path(picked);
+    if (create && std::filesystem::path(path).extension().empty()) path += ".bin";
+    return path;
 }
 
 // The Xbox's ports and what is plugged into them: a controller or a light gun in each, a Communicator or memory unit

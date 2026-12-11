@@ -76,7 +76,6 @@ void controller::name_slots() {
         if (!slots[n]) continue;
         auto &storage = slots[n]->storage.removable_storage;
         std::snprintf(storage.slot_id, sizeof storage.slot_id, "%u%c", console_port ? console_port : 1u, n ? 'B' : 'A');
-        storage.per_game_capable = n == 1;
     }
 }
 

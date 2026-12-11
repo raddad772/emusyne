@@ -262,10 +262,10 @@ bool AppSettings::move_profile(ProfileMode to, bool copy_saves, std::string &err
                 return false;
             }
         }
-        if (to == ProfileMode::Portable) m_ini["settings"]["saves_dir"] = to_saves;
+        if (to == ProfileMode::Portable) m_ini["settings"]["saves_dir"] = stored_path(to_saves);
         else if (m_ini.has("settings")) m_ini["settings"].remove("saves_dir");
     } else {
-        m_ini["settings"]["saves_dir"] = from_saves;
+        m_ini["settings"]["saves_dir"] = stored_path(from_saves);
     }
     save();
     if (!fs::exists(to_ini, ec)) {
@@ -884,6 +884,26 @@ std::string AppSettings::usage_path(const char *path)
     }
 }
 
+std::string AppSettings::stored_path(const std::string &path) const
+{
+    if (path.empty() || m_mode != ProfileMode::Portable) return path;
+    std::error_code ec;
+    const std::filesystem::path folder = std::filesystem::absolute(ini_folder_path(), ec).lexically_normal();
+    const std::filesystem::path full = std::filesystem::absolute(path, ec).lexically_normal();
+    if (ec) return path;
+    const std::filesystem::path relative = full.lexically_relative(folder);
+    if (relative.empty() || *relative.begin() == "..") return path;
+    return relative.generic_string();
+}
+
+std::string AppSettings::resolved_path(const std::string &stored) const
+{
+    if (stored.empty()) return stored;
+    const std::filesystem::path path(stored);
+    if (!path.is_relative()) return stored;
+    return (std::filesystem::path(ini_folder_path()) / path).lexically_normal().string();
+}
+
 void AppSettings::note_used(jsm::systems sys, const char *path)
 {
     const hardware_catalog &catalog = get_hardware_catalog();
@@ -1484,12 +1504,17 @@ std::string AppSettings::get_saves_dir() const
     if (!m_ini.has("settings")) return {};
     auto s = m_ini.get("settings");
     if (!s.has("saves_dir")) return {};
-    return s.get("saves_dir");
+    return resolved_path(s.get("saves_dir"));
 }
 
 std::string AppSettings::saves_dir_in_use() const
 {
     std::string dir = get_saves_dir();
+    // A portable install moved or renamed since its ini named its saves folder in full: the folder beside it now.
+    std::error_code ec;
+    if (!dir.empty() && m_mode == ProfileMode::Portable && std::filesystem::path(dir).filename() == "saves" &&
+        !std::filesystem::exists(dir, ec) && std::filesystem::path(dir) != std::filesystem::path(portable_saves_dir()))
+        return portable_saves_dir();
     if (!dir.empty()) return dir;
     return m_mode == ProfileMode::Portable ? portable_saves_dir() : default_saves_dir();
 }
@@ -1497,14 +1522,14 @@ std::string AppSettings::saves_dir_in_use() const
 void AppSettings::set_saves_dir(const char* dir)
 {
     m_transient_shadow.erase({"settings", "saves_dir"});
-    m_ini["settings"]["saves_dir"] = dir ? dir : "";
+    m_ini["settings"]["saves_dir"] = stored_path(dir ? dir : "");
     save();
 }
 
 void AppSettings::set_saves_dir_transient(const char* dir)
 {
     shadow_transient("settings", "saves_dir");
-    m_ini["settings"]["saves_dir"] = dir ? dir : "";
+    m_ini["settings"]["saves_dir"] = stored_path(dir ? dir : "");
 }
 
 void AppSettings::shadow_transient(const std::string &section, const std::string &key)
@@ -2701,6 +2726,13 @@ std::string AppSettings::get_core_option_str(const char* core_key, const char* o
     auto s = m_ini.get(sec);
     if (!s.has(opt_key)) return default_val ? default_val : "";
     return s.get(opt_key);
+}
+
+bool AppSettings::core_option_set(const char* core_key, const char* opt_key) const
+{
+    if (!core_key || !core_key[0] || !opt_key || !opt_key[0]) return false;
+    const std::string sec = std::string("core_opts.") + core_key;
+    return m_ini.has(sec) && m_ini.get(sec).has(opt_key);
 }
 
 void AppSettings::set_core_option_str(const char* core_key, const char* opt_key, const char* value)

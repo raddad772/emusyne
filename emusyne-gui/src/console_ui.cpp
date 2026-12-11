@@ -2367,8 +2367,22 @@ std::vector<console_ui::settings_row> console_ui::settings_rows(imgui_emusyne_ap
         if (settings_live) {
             const std::vector<port_choice> ports = live_ports(app);
             if (!ports.empty()) rows.push_back({settings_row::heading, "What is plugged in"});
-            for (const port_choice &port : ports)
+            const std::vector<imgui_emusyne_app::memory_unit_slot> card_slots = app.memory_unit_slots();
+            for (const port_choice &port : ports) {
                 rows.push_back({settings_row::port_device, port.label, port.port_id, 0, port.parent});
+                // An Xbox controller slot's memory unit card: A puts a card file in, and a new one or out beside it.
+                for (const imgui_emusyne_app::memory_unit_slot &slot : card_slots) {
+                    if (slot.controller != port.parent || slot.port_id != port.port_id || slot.other) continue;
+                    // The slot's own name ("Expansion slot B"): the row above names its controller port.
+                    const size_t comma = port.label.rfind(", ");
+                    const std::string name = comma == std::string::npos ? port.label : port.label.substr(comma + 2);
+                    rows.push_back({settings_row::memory_card, name + " card", port.port_id, 0, port.parent});
+                    if (app.memory_card_path(slot).empty())
+                        rows.push_back({settings_row::memory_card_new, name + ": new card", port.port_id, 0, port.parent});
+                    else
+                        rows.push_back({settings_row::memory_card_eject, name + ": eject card", port.port_id, 0, port.parent});
+                }
+            }
             // Where a change is kept: the game's own layout, made by its first change.
             const full_system *running = app.fsys;
             if (!ports.empty() && running && running->sys && !running->port_layout_key.empty() &&
@@ -2888,6 +2902,26 @@ void console_ui::change_setting(imgui_emusyne_app &app, const settings_row &row,
         set_game_dead_zone(app, row, core_key, game_id, game_dead_zone(app, row, core_key, game_id) + (step ? step : 1) * dead_zone_step);
         break;
     }
+    case settings_row::memory_card: case settings_row::memory_card_new: case settings_row::memory_card_eject: {
+        if (step) return;
+        for (const imgui_emusyne_app::memory_unit_slot &slot : app.memory_unit_slots()) {
+            if (slot.controller != row.device || slot.port_id != row.key) continue;
+            if (row.kind == settings_row::memory_card_eject) {
+                app.eject_memory_card(slot);
+                show_toast(slot.label + ": the card is out");
+                break;
+            }
+            const bool create = row.kind == settings_row::memory_card_new;
+            const std::string path = app.choose_memory_card(slot, create);
+            std::string error;
+            if (path.empty()) break;
+            if (app.insert_memory_card(slot, path, create, error))
+                show_toast(slot.label + ": " + std::filesystem::path(path).filename().string() + " is in");
+            else show_toast(error);
+            break;
+        }
+        break;
+    }
     case settings_row::bios_folder: case settings_row::bios_find: {
         if (step) return;
         const core_mode_description *m = family ? model(app, *family) : nullptr;
@@ -3134,6 +3168,13 @@ static std::string setting_value(imgui_emusyne_app &app, const console_ui::setti
         const int percent = app.settings.get_game_input_percent(core_key, game_id.c_str(), row.port, row.key);
         return percent ? std::to_string(percent) + "%" : "Off";
     }
+    case console_ui::settings_row::memory_card:
+        for (const imgui_emusyne_app::memory_unit_slot &slot : app.memory_unit_slots())
+            if (slot.controller == row.device && slot.port_id == row.key) {
+                const std::string card = app.memory_card_path(slot);
+                return card.empty() ? std::string("Empty") : std::filesystem::path(card).filename().string();
+            }
+        return "";
     case console_ui::settings_row::window_mode: return app.console.windowed ? "In a window" : "Fullscreen";
     case console_ui::settings_row::full_gui: return app.console.active ? "Off" : "On";
     case console_ui::settings_row::perf_log: return app.settings.get_setting_int("perf_log", 1) ? "On" : "Off";
@@ -3534,6 +3575,13 @@ void console_ui::render_settings(imgui_emusyne_app &app, ImDrawList *dl, float s
                    "get their controllers again.";
         } else if (row.kind == settings_row::mouse_gun_replace) {
             help = "Unplugs what is on the mouse's port and plugs in a light gun there.";
+        } else if (row.kind == settings_row::memory_card) {
+            help = "The card in this slot, a file of its own: A puts another card file in. The slot keeps it until "
+                   "it is ejected; with none in, the game finds the slot empty.";
+        } else if (row.kind == settings_row::memory_card_new) {
+            help = "A new blank memory unit card, a file where you choose, goes into this slot.";
+        } else if (row.kind == settings_row::memory_card_eject) {
+            help = "Takes the card out of this slot: the game sees it removed. Its file stays.";
         } else if (row.kind == settings_row::port_device) {
             help = "What is plugged in here (a controller, a light gun, a memory unit...), at once. The game's "
                    "peripheral profile keeps it. A light gun aims with the mouse: left click fires, right click "

@@ -572,6 +572,27 @@ struct imgui_emusyne_app {
     // Plugs `device_type_id` (empty: nothing) into a port of the running machine, and the peripheral profile in use
     // keeps it, as the Peripherals page does.
     bool change_port_device(device_instance_id parent_id, std::string_view port_id, std::string_view device_type_id);
+    // An Xbox controller's expansion slot and the memory unit card in it, for the Media window and the console's
+    // controller rows. A card goes in and out by hand only: a slot keeps the card the user put there last.
+    struct memory_unit_slot {
+        device_instance_id controller{};
+        std::string port_id;                         // the controller's slot.1 or slot.2
+        std::string label;                           // "Controller 1, slot A"
+        std::string slot_id;                         // "1A", as the slot's card is remembered
+        std::string path;                            // its port path in a peripheral profile
+        physical_io_device *unit{};                  // the memory unit plugged in, holding a card or not
+        const device_type_description *other{};     // something else plugged in instead (a Communicator)
+    };
+    std::vector<memory_unit_slot> memory_unit_slots() const;
+    // The card's file, for display; empty: the slot is empty to the game.
+    std::string memory_card_path(const memory_unit_slot &slot) const;
+    // A card file into the slot (a memory unit plugged in first where the slot has none). `create`: a new blank
+    // card there, never an existing file.
+    bool insert_memory_card(const memory_unit_slot &slot, const std::string &path, bool create, std::string &error);
+    void eject_memory_card(const memory_unit_slot &slot);
+    // A card file chosen in the host's dialog (a UI script's answer in its place); empty: none.
+    std::string choose_memory_card(const memory_unit_slot &slot, bool create);
+    std::string memory_card_error; // the Media window's last card that would not go in
     // The running machine's ports saved as the user left them (a connected pad's plug left out): into the game's
     // named profile where it chose one, else the game's own layout, else (no game) the system's selected profile.
     void save_port_layout();
@@ -944,3 +965,6 @@ struct imgui_emusyne_app {
     constexpr static size_t debugger_col_sizes[3] = { 10 * 1024, 100 * 1024, 500 * 1024 };
 
 };
+
+// The running Xbox's controller expansion slots and the memory units in them (imgui_emusyne_app::memory_unit_slots).
+std::vector<imgui_emusyne_app::memory_unit_slot> xbox_memory_unit_slots(const full_system &fsys);

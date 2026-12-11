@@ -102,6 +102,11 @@ public:
     [[nodiscard]] u32 usage_stamp() const { return m_usage_stamp; }
     // A game's file as those lists hold it (the same file the same way, however it was reached).
     static std::string usage_path(const char *path);
+    // A path as a portable profile's ini keeps it: relative to the ini's folder when it is inside it, so a moved or
+    // renamed install still finds it; any other path (and every path of an installed profile) as it is.
+    [[nodiscard]] std::string stored_path(const std::string &path) const;
+    // A path the ini keeps, as a file path: a relative one is in the ini's folder.
+    [[nodiscard]] std::string resolved_path(const std::string &stored) const;
 
     // Save state slot (0-9, per core)
     int  get_state_slot(const char* core_key) const;
@@ -400,6 +405,7 @@ public:
             const char* core_key, const char* opt_key, i32 value);
     // String-valued options (used for OPTION_STRING kind, e.g. BIOS boot card name)
     std::string get_core_option_str(const char* core_key, const char* opt_key, const char* default_val) const;
+    [[nodiscard]] bool core_option_set(const char* core_key, const char* opt_key) const;
     void        set_core_option_str(const char* core_key, const char* opt_key, const char* value);
     // A benchmark's run: string core options set meanwhile (the media a run inserts) last for the run only.
     void        set_transient_session(bool on) { m_transient_session = on; }

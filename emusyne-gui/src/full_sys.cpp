@@ -1072,8 +1072,9 @@ bool full_system::mount_removable_storage(physical_io_device &pio, const char *p
 
     if (remember && app_settings && !cur_core_key.empty() && pio.removable_storage.slot_id[0]) {
         std::string key = std::string("removable_storage_last_") + pio.removable_storage.slot_id;
-        if (app_settings->get_core_option_str(cur_core_key.c_str(), key.c_str(), "") != path)
-            app_settings->set_core_option_str(cur_core_key.c_str(), key.c_str(), path);
+        const std::string kept = app_settings->stored_path(path);
+        if (app_settings->get_core_option_str(cur_core_key.c_str(), key.c_str(), "") != kept)
+            app_settings->set_core_option_str(cur_core_key.c_str(), key.c_str(), kept.c_str());
     }
     return true;
 }
@@ -1092,6 +1093,24 @@ void full_system::eject_removable_storage(physical_io_device &pio) {
     }
 }
 
+std::string full_system::xbox_last_card(const char *slot) {
+    if (!app_settings || cur_core_key.empty() || !slot || !slot[0] || bench_isolate_saves) return {};
+    const std::string key = std::string("removable_storage_last_") + slot;
+    std::error_code ec;
+    if (!app_settings->core_option_set(cur_core_key.c_str(), key.c_str())) {
+        // Before cards were chosen by hand a slot's card was made for it in the saves folder: that one, once, so a
+        // card in use stays in.
+        const std::string made = removable_storage_dir() + "/" + jsm_memcard::basename(sys->kind, slot, "System");
+        app_settings->set_core_option_str(cur_core_key.c_str(), key.c_str(),
+            std::filesystem::exists(made, ec) ? app_settings->stored_path(made).c_str() : "");
+    }
+    std::string path = app_settings->resolved_path(app_settings->get_core_option_str(cur_core_key.c_str(), key.c_str(), ""));
+    if (path.empty() || std::filesystem::exists(path, ec)) return path;
+    // Named in full inside a portable install since moved: the same file in the saves folder now.
+    const std::string moved = removable_storage_dir() + "/" + std::filesystem::path(path).filename().string();
+    return std::filesystem::exists(moved, ec) ? moved : std::string();
+}
+
 void full_system::mount_unready_removable_storage() {
     if (!sys || !app_settings || cur_core_key.empty()) return;
     const bool bios_only = removable_storage_game().empty();
@@ -1108,9 +1127,17 @@ void full_system::mount_unready_removable_storage() {
 
         std::string path;
         const char *slot = pio.removable_storage.slot_id;
+        if (sys->kind == jsm::systems::XBOX) {
+            // An Xbox memory unit holds only the card the user put in its slot last, else stays empty.
+            if (slot[0] && !bench_isolate_saves) {
+                path = xbox_last_card(slot);
+                if (!path.empty()) mount_removable_storage(pio, path.c_str());
+            }
+            continue;
+        }
         if (bios_only && slot[0] && !bench_isolate_saves) {
-            path = app_settings->get_core_option_str(cur_core_key.c_str(),
-                (std::string("removable_storage_last_") + slot).c_str(), "");
+            path = app_settings->resolved_path(app_settings->get_core_option_str(cur_core_key.c_str(),
+                (std::string("removable_storage_last_") + slot).c_str(), ""));
             if (!path.empty() && !std::filesystem::exists(path)) path.clear();
         }
         if (path.empty()) {
@@ -1120,10 +1147,7 @@ void full_system::mount_unready_removable_storage() {
                     per_game = app_settings->get_core_option(cur_core_key.c_str(), "vmu_a1_per_game", core_option_default(sys->kind, "vmu_a1_per_game")) != 0;
                 else if (sys->kind == jsm::systems::PS1 || sys->kind == jsm::systems::PS1_PAL)
                     per_game = app_settings->get_core_option(cur_core_key.c_str(), "ps1_memcard_per_game", core_option_default(sys->kind, "ps1_memcard_per_game")) != 0;
-                else if (sys->kind == jsm::systems::XBOX)
-                    per_game = true;
             }
-            if (per_game && sys->kind == jsm::systems::XBOX && removable_storage_game().empty()) continue;
             path = removable_storage_default_path(pio, per_game);
             if (sys->kind == jsm::systems::DREAMCAST && std::string_view(slot) == "A1") {
                 std::string scope = per_game ? removable_storage_game() : std::string();
