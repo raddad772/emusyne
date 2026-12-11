@@ -321,6 +321,12 @@ struct imgui_emusyne_app {
     // A menu, popup or notice is open over a game that keeps running online: the machine sees the host's
     // input released (update_input), so the presses that work the menu do not reach the game.
     bool menu_over_running_game{};
+    // The Xbox on a dynamic clock: the window presents at the machine's refresh rate by the wall clock (frame n at
+    // the epoch plus n frames), the newest image or the last again, never waiting for the machine's frame.
+    u64 vblank_present_epoch_ns{}, vblank_present_n{};
+    double vblank_present_fps{};
+    [[nodiscard]] bool xbox_presents_on_vblanks() const;
+    void wait_for_present_vblank();
     // The notices of what online refuses (online_notice): a pause, fast-forward (on any clock), the Play window's steps.
     static constexpr const char *online_no_pause = "No pause while online";
     static constexpr const char *online_no_fast_forward = "No fast-forward while online";

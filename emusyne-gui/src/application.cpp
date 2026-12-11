@@ -17361,6 +17361,38 @@ bool imgui_emusyne_app::online() const
     return at != 0 && now - at < 10'000'000'000;
 }
 
+bool imgui_emusyne_app::xbox_presents_on_vblanks() const
+{
+#if EMUSYNE_HAS_CORE(xbox)
+    if (!gui_mt || benchmark_mode || !fsys || !fsys->sys || which != jsm::systems::XBOX) return false;
+    return static_cast<const XBOX::core *>(fsys->sys)->dynamic.enabled;
+#else
+    return false;
+#endif
+}
+
+void imgui_emusyne_app::wait_for_present_vblank()
+{
+#if EMUSYNE_HAS_CORE(xbox)
+    const double rate = static_cast<const XBOX::core *>(fsys->sys)->pios.display.display.fps;
+    const double fps = rate > 1.0 ? rate : 60000.0 / 1001.0;
+    const u64 now = SDL_GetTicksNS();
+    const auto due_of = [&](u64 n) { return vblank_present_epoch_ns + static_cast<u64>(static_cast<double>(n) * 1e9 / fps); };
+    if (!vblank_present_epoch_ns || fps != vblank_present_fps) { // the first frame, or a new rate: the cadence starts
+        vblank_present_epoch_ns = now;
+        vblank_present_n = 0;
+        vblank_present_fps = fps;
+        return;
+    }
+    ++vblank_present_n;
+    // Vblanks the window could not present at (it was held up) are passed: the next is on the same cadence.
+    if (due_of(vblank_present_n) < now)
+        vblank_present_n = static_cast<u64>(static_cast<double>(now - vblank_present_epoch_ns) * fps / 1e9) + 1;
+    const u64 due = due_of(vblank_present_n);
+    if (due > now) SDL_DelayPrecise(due - now);
+#endif
+}
+
 bool imgui_emusyne_app::menus_keep_running() const
 {
     return online() || settings.get_setting_bool("keep_running_with_menus", false);
@@ -17848,7 +17880,11 @@ void imgui_emusyne_app::mainloop(ImGuiIO& io) {
                 // A completed PC token is also the ownership barrier for VGA/core reads in this GUI
                 // iteration. Wait for it while continuing to service synchronous guest LFB requests.
                 // A stopped worker (an EL1 failure) produces no more frames: never wait on it.
-                while (!worker_paused &&
+                // On a dynamic clock the Xbox's window keeps the machine's refresh by the wall clock whatever the
+                // machine's thread is doing: it presents what is newest at each of its vblanks.
+                const bool on_vblanks = !worker_paused && xbox_presents_on_vblanks();
+                if (on_vblanks) wait_for_present_vblank();
+                while (!on_vblanks && !worker_paused &&
                        mt_prod.load(std::memory_order_acquire) <=
                            mt_cons.load(std::memory_order_acquire) &&
                        !mt_replay_done.load(std::memory_order_acquire) &&
