@@ -34,6 +34,16 @@ struct SMBUS {
     static constexpr u8 encoder_field = 0x06;
     struct { std::array<u8, 256> registers{}; } encoder;
     SMC::core smc;
+    // The ADM1032 temperature monitor (not on 1.6 boards): local (board) and remote (CPU diode) temperatures in
+    // degrees Celsius, as the SMC reports them, and the registers an LM90-compatible monitor keeps, at their
+    // power-on values. Writes to the configuration, rate and limits are kept. Die revision chosen, not read from one.
+    struct thermal_monitor {
+        u8 configuration{}, conversion_rate{0x08}, local_high{0x55}, local_low{}, remote_high{0x55}, remote_low{},
+            remote_high_fraction{}, remote_low_fraction{}, offset{}, offset_fraction{}, remote_therm{0x55},
+            local_therm{0x55}, therm_hysteresis{0x0a}, consecutive_alert{0x01};
+        static constexpr u8 manufacturer = 0x41, die_revision = 0x42;
+        bool transfer(bool read, u8 command, u8 &data);
+    } thermal;
     eeprom_device eeprom;
 };
 }

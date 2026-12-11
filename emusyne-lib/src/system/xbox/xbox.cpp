@@ -425,6 +425,7 @@ void core::reset() {
     smbus.io = {};
     gpu.reset();
     smbus.encoder = {};
+    smbus.thermal = {};
     {
         const bool tray_open = smbus.smc.tray_open; // mechanical: a reset leaves the tray where it is
         smbus.smc = {};

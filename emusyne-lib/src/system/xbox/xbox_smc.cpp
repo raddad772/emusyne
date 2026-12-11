@@ -27,6 +27,9 @@ bool core::transfer(bool read, u8 command, u8 &data) {
     if (read) {
         switch (command) {
             case 0x04: data = av_pins & 7; return true;
+            case 0x09: data = cpu_celsius; return true;
+            case 0x0a: data = board_celsius; return true;
+            case 0x10: data = fan_mode == 1 ? fan_speed : automatic_fan_speed; return true;
             case 0x0f: data = error_register; return true;
             case 0x03: data = tray_state; return true;
             // Retail P01 00BF..00C2 transmits then clears the reason latch.

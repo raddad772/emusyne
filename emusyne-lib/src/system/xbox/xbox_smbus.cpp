@@ -1,5 +1,4 @@
 #include "xbox_bus.h"
-#include <cstdio>
 
 namespace XBOX {
 bool SMBUS::irq_pending() const {
@@ -99,6 +98,52 @@ bool SMBUS::write(u16 port, u8 width, u32 value) {
     }
 }
 
+bool SMBUS::thermal_monitor::transfer(bool read, u8 command, u8 &data) {
+    if (read) {
+        switch (command) {
+            case 0x00: data = SMC::core::board_celsius; return true;
+            case 0x01: data = SMC::core::cpu_celsius; return true;
+            case 0x02: data = 0; return true; // status: no limit crossed, the diode connected
+            case 0x03: data = configuration; return true;
+            case 0x04: data = conversion_rate; return true;
+            case 0x05: data = local_high; return true;
+            case 0x06: data = local_low; return true;
+            case 0x07: data = remote_high; return true;
+            case 0x08: data = remote_low; return true;
+            case 0x10: data = 0; return true; // the remote temperature's fraction
+            case 0x11: data = offset; return true;
+            case 0x12: data = offset_fraction; return true;
+            case 0x13: data = remote_high_fraction; return true;
+            case 0x14: data = remote_low_fraction; return true;
+            case 0x19: data = remote_therm; return true;
+            case 0x20: data = local_therm; return true;
+            case 0x21: data = therm_hysteresis; return true;
+            case 0x22: data = consecutive_alert; return true;
+            case 0xfe: data = manufacturer; return true;
+            case 0xff: data = die_revision; return true;
+            default: return false;
+        }
+    }
+    switch (command) {
+        case 0x09: configuration = data; return true;
+        case 0x0a: conversion_rate = data; return true;
+        case 0x0b: local_high = data; return true;
+        case 0x0c: local_low = data; return true;
+        case 0x0d: remote_high = data; return true;
+        case 0x0e: remote_low = data; return true;
+        case 0x0f: return true; // one-shot conversion
+        case 0x11: offset = data; return true;
+        case 0x12: offset_fraction = data; return true;
+        case 0x13: remote_high_fraction = data; return true;
+        case 0x14: remote_low_fraction = data; return true;
+        case 0x19: remote_therm = data; return true;
+        case 0x20: local_therm = data; return true;
+        case 0x21: therm_hysteresis = data; return true;
+        case 0x22: consecutive_alert = data; return true;
+        default: return false;
+    }
+}
+
 void SMBUS::complete(u64 now) {
     if (!io.pending || now < io.due) return;
     const auto &request = io.request;
@@ -152,9 +197,20 @@ void SMBUS::complete(u64 now) {
             return;
         }
     }
+    if (slave == thermal_address && request.type == 2) {
+        u8 data = static_cast<u8>(request.data);
+        if (thermal.transfer(request.address & 1, request.command, data)) {
+            if (request.address & 1) io.data = (io.data & 0xff00) | data;
+            io.pending = false;
+            io.status = (io.status & ~8u) | 0x10;
+            io.completed_at = now;
+            ++io.transactions;
+            update_interrupt();
+            return;
+        }
+    }
     // These components exist on this board.
     if (slave == smc_address || slave == thermal_address || slave == eeprom_address) {
-        std::printf("SMC-DIAG slave=%02x type=%u rw=%u cmd=%02x data=%02x port=%04x\n", slave, request.type, request.address & 1, request.command, request.data, request.port);
         bus->fail(access_kind::device_transfer, request.port, 8 | request.type, 1);
         return;
     }
