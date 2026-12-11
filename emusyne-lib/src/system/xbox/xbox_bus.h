@@ -394,6 +394,8 @@ struct core final : jsm_system {
     i64 next_deadline{};
     // Free-running scanout; PCRTC delivers the vblank interrupt.
     u64 gpu_vblank_at{};
+    u64 starts_at_vblank{};   // PCRTC start moves as of the last vblank
+    u32 vblanks_unflipped{};  // vblanks in a row with no move: the display is sealed at them only past a few
     // The hard disk a 5400 rpm IDE disk, the DVD a 5x CAV drive that spins up before it reads a disc.
     enum class drive_timing : u8 { instant, fast, realistic };
     drive_timing drive_timing_mode{drive_timing::fast};
@@ -451,6 +453,7 @@ struct core final : jsm_system {
     };
     frame_steps vblank_steps{}, loop_steps{};
     void set_frame_rate(u32 hz);
+    void seal_flipped_display();
     void encoder_written(u8 reg);
     stop_record stopped{};
     void fail(access_kind kind, u32 address, u32 value, u8 width);

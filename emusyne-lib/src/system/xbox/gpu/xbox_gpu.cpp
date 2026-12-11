@@ -121,6 +121,9 @@ void GPU_PORT::bind() {
         return board.dynamic.enabled && board.dynamic.live ? board.dynamic.host.counter() : 0;
     };
     p.fence_work_end = [](void *b, u64 began) { static_cast<core *>(b)->dynamic_charge(began); };
+    // The window shows the frame the game last flipped to, whenever the flip comes: a vblank serviced late (the CPU's
+    // thread held up waiting for the host's renderer) does not hold the frame back.
+    p.scanout_moved = [](void *b) { static_cast<core *>(b)->seal_flipped_display(); };
 #if XBOX_BOOT_DIAG
     p.method_observed = [](void *b, u32 subchannel, u32 method, u32 parameter, bool implemented) {
         const auto &surface = static_cast<core *>(b)->gpu.pgraph.surface;
