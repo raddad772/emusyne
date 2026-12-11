@@ -56,8 +56,6 @@ struct board_port : coherence::board {
     bool (*system_alias)(void *, const dma_address &, u32 size, u32 &offset){};
     // PCRTC's raster status: the beam's scanline and whether it is in vertical blank.
     bool (*beam)(void *, u32 &line, bool &vblank){};
-    // PCRTC's start address moved: the frame scanned out from the next line on is another buffer (a flip).
-    void (*scanout_moved)(void *){};
     void (*renderer_wait)(void *){};
     // WAIT_FOR_IDLE: PGRAPH stalls there on hardware, but the pusher fetches on into CACHE1:
     // software sees the stall only through what follows it or by reading the pusher's state. The

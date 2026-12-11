@@ -36,8 +36,7 @@ bool core::pcrtc_write(u32 offset, u8 width, u32 value) {
     switch (offset & ~3u) {
         case regs::PCRTC_START: {
             const u32 start = ((pcrtc.start & ~lane) | written) & 0x07ffffff;
-            const bool moved = start != pcrtc.start;
-            if (moved) {
+            if (start != pcrtc.start) {
                 ++scanout_starts;
                 self_flipped = guest_flips == scanout_flips;
                 if (!self_flipped) callback_changes = callback_count = 0;
@@ -60,7 +59,6 @@ bool core::pcrtc_write(u32 offset, u8 width, u32 value) {
                 }
             }
             pcrtc.start = start;
-            if (moved && port.scanout_moved) port.scanout_moved(port.context);
             return true;
         }
         case regs::PCRTC_RASTER: return true;

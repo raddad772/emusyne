@@ -3,10 +3,6 @@
 #include <algorithm>
 
 namespace XBOX {
-void core::seal_flipped_display() {
-    if (dynamic.enabled && gpu.renderer_displays()) gpu.seal_display(scanned_geometry());
-}
-
 void core::advance_gpu(u64 now) {
 #if defined(XBOX_DIAG)
     note_pull_stall(now);
@@ -58,13 +54,7 @@ void core::advance_gpu(u64 now) {
             pull_for_cpu_then_job();
         }
     }
-    // A game that flips has its frames sealed as it flips (seal_flipped_display); a vblank seals one that has not
-    // flipped for a while, drawing into the buffer shown or showing a still frame.
-    if (vblanked) {
-        vblanks_unflipped = gpu.scanout_starts != starts_at_vblank ? 0 : vblanks_unflipped + 1;
-        starts_at_vblank = gpu.scanout_starts;
-    }
-    if (sealed && ((vblanked && vblanks_unflipped >= 4) || gpu.display_due())) {
+    if (sealed && (vblanked || gpu.display_due())) {
         const jsm::stall::scope timed("display seal");
         gpu.seal_display(scanned_geometry());
     }
