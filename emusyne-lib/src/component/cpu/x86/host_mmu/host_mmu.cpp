@@ -153,10 +153,22 @@ struct policy_context {
 #include "helpers/host_memory/aperture.h"
 #include "helpers/host_memory/window_set.h"
 
-struct fetch_a_watch {
-    u8 *page{};
-    std::vector<std::vector<u32>> dependents;
+// A code page fetched through one entry of a paging structure (a PDE, or the PTE under it), and what that entry
+// held when the fetch was watched.
+struct fetch_a_dependent {
+    u32 code_page{};
+    u16 slot{};
+    u32 entry{};
 };
+struct fetch_a_watch {
+    // fetch_a_watched: write-protected, every dependent's entry as recorded. fetch_a_open: written since; the page is
+    // writable and its entries are compared before the next TLB flush, INVLPG or watch counts on them.
+    u8 *page{};
+    std::vector<std::vector<fetch_a_dependent>> dependents;
+    std::vector<u32> open;
+};
+enum : u8 { fetch_a_watched = 1, fetch_a_open = 2 };
+static void check_open_fetch_a_pages();
 static fetch_a_watch g_fetch_a;
 
 struct string_store_run {
@@ -607,6 +619,7 @@ static void policy_setup_done(policy_context &initial) {
     g_context_set.translation_permissions = initial.translation_permissions;
     g_fetch_a.dependents.clear();
     g_fetch_a.dependents.resize(ram_page_count());
+    g_fetch_a.open.clear();
     g_counters.flushes = g_counters.bails = 0;
     g_counters.page_table_write_faults = g_counters.internal_ad_releases = 0;
     g_counters.fetch_a_watches = g_counters.fetch_a_write_faults = 0;
@@ -670,6 +683,7 @@ static void policy_teardown_end() {
     free(g_tables.cached_table_refs);
     free(g_fetch_a.page);
     g_fetch_a.dependents.clear();
+    g_fetch_a.open.clear();
     g_context_set.pte_address = nullptr;
     g_context_set.translation_permissions = nullptr;
     g_tables.cached_table_refs = nullptr;
@@ -1008,6 +1022,7 @@ void print_counters() {
 
 void flush() {
     if (!vcpu().window_pool) return;
+    check_open_fetch_a_pages();
     g_counters.flushes++;
     u64 key{};
     u32 directory[1024]{};
@@ -1090,6 +1105,7 @@ void flush_all() {
 
 bool invalidate_page(u32 linear, u32 directory) {
     if (!vcpu().window_pool || !vcpu().current) return false;
+    check_open_fetch_a_pages();
     const u32 region = linear >> 22, first = region << 10, directory_page = directory >> 12;
     const u64 space = vcpu().current->key & ~client::permission_view_mask;
     for (window_context *context : g_context_set.all) {
@@ -1110,29 +1126,101 @@ bool invalidate_page(u32 linear, u32 directory) {
     return true;
 }
 
-static bool policy_ram_write_fault(u32 page) {
-    if (g_fetch_a.page && page < ram_page_count() && g_fetch_a.page[page]) {
-        for (const u32 code_physical_page : g_fetch_a.dependents[page])
-        {
-            host_dispatch_park_fetch_a(code_physical_page, page);
-            g_counters.dispatch_fetch_a_retires++;
+static u32 fetch_a_entry(u32 page, u16 slot) {
+    u32 entry;
+    std::memcpy(&entry, g_backing.ram + (static_cast<u64>(page) << 12) + slot, sizeof entry);
+    return entry;
+}
+
+static void revoke_fetch_a_write_aliases(u32 page) {
+    if (!write_alias_possible(page)) return;
+    for (window_context *context : g_context_set.all) {
+        for (u32 n = 0; n < context->mapped_linear_pages; n++) {
+            const u32 linear_page = context->mapped_linear_page[n];
+            if (!(context->mapping_flags[linear_page] & (WRITE_VIEWS | write_probe_alias))) continue;
+            const u32 mapped = __atomic_load_n(&context->physical_page[linear_page], __ATOMIC_ACQUIRE);
+            if (mapped != page + 1) continue;
+            revoke_views(context->pool, static_cast<u64>(linear_page) << 12,
+                         static_cast<size_t>(1) << 12, context->mapping_flags[linear_page] & (WRITE_VIEWS | write_probe_alias));
+            context->mapping_flags[linear_page] &= static_cast<u8>(~(WRITE_VIEWS | write_probe_alias));
+            if (!context->mapping_flags[linear_page]) {
+                __atomic_store_n(&context->physical_page[linear_page], 0, __ATOMIC_RELEASE);
+                if (context->translation_permissions) context->translation_permissions[linear_page] = 0;
+            }
         }
-        g_fetch_a.dependents[page].clear();
     }
-    bool handled = invalidate_table_dependents(page);
-    if (g_fetch_a.page && page < ram_page_count() && g_fetch_a.page[page]) {
-        g_fetch_a.page[page] = 0;
-        g_backing.protection.drop(page, host_memory::ram_protection::fetch_a);
-        if (g_backing.machine) {
-            g_backing.machine->fetch_table_written(g_backing.machine->cpu);
+    write_aliases_revoked(page);
+}
+
+// Compares a written page's watched entries with what they held: a code page whose entry now maps something else (the
+// accessed and dirty bits aside) is retired, the rest stay published. The page is protected again while any remain.
+// A store between the write that opened the page and this check is the window a TLB leaves open too: an entry changed
+// without INVLPG or a CR3 load may still be used.
+static void check_fetch_a_page(u32 page, bool device) {
+    auto &dependents = g_fetch_a.dependents[page];
+    bool retired = false;
+    for (size_t n = 0; n < dependents.size();) {
+        const fetch_a_dependent &d = dependents[n];
+        if (((fetch_a_entry(page, d.slot) ^ d.entry) & ~0x60u) == 0) { ++n; continue; }
+        if (device) host_dispatch_invalidate(d.code_page);
+        else host_dispatch_park_fetch_a(d.code_page, page);
+        g_counters.dispatch_fetch_a_retires++;
+        retired = true;
+        dependents[n] = dependents.back();
+        dependents.pop_back();
+    }
+    if (retired && g_backing.machine) g_backing.machine->fetch_table_written(g_backing.machine->cpu);
+    const bool was_open = g_fetch_a.page[page] == fetch_a_open;
+    if (!dependents.empty()) {
+        if (was_open) {
+            const bool already_protected = g_tables.cached_table_refs && g_tables.cached_table_refs[page];
+            if (!already_protected &&
+                protect_memory(g_backing.ram + (static_cast<u64>(page) << 12), static_cast<size_t>(1) << 12, PROT_READ) != 0) {
+                for (const fetch_a_dependent &d : dependents) host_dispatch_park_fetch_a(d.code_page, page);
+                dependents.clear();
+                g_fetch_a.page[page] = 0;
+                if (g_backing.machine) g_backing.machine->fetch_table_written(g_backing.machine->cpu);
+                return;
+            }
+            g_fetch_a.page[page] = fetch_a_watched;
+            g_backing.protection.hold(page, host_memory::ram_protection::fetch_a);
+            revoke_fetch_a_write_aliases(page);
         }
+        return;
+    }
+    g_fetch_a.page[page] = 0;
+    if (!was_open) {
+        g_backing.protection.drop(page, host_memory::ram_protection::fetch_a);
+        if (!g_backing.protection.held(page, host_memory::ram_protection::table | host_memory::ram_protection::write_log))
+            (void)protect_memory(g_backing.ram + (static_cast<u64>(page) << 12), static_cast<size_t>(1) << 12,
+                                 PROT_READ | PROT_WRITE);
+    }
+}
+
+static void check_open_fetch_a_pages() {
+    if (g_fetch_a.open.empty()) return;
+    std::vector<u32> pages;
+    pages.swap(g_fetch_a.open);
+    for (const u32 page : pages)
+        if (g_fetch_a.page[page] == fetch_a_open) check_fetch_a_page(page, false);
+}
+
+// A store to a watched page opens it: the store lands as the guest made it, and the page's entries are compared later
+// (check_fetch_a_page). Writing a PTE that maps a buffer next to the PTEs that map code then costs no code.
+static bool policy_ram_write_fault(u32 page) {
+    bool handled = invalidate_table_dependents(page);
+    if (g_fetch_a.page && page < ram_page_count() && g_fetch_a.page[page] == fetch_a_watched) {
+        g_fetch_a.page[page] = fetch_a_open;
+        g_fetch_a.open.push_back(page);
+        g_backing.protection.drop(page, host_memory::ram_protection::fetch_a);
         if (!g_backing.protection.held(page, host_memory::ram_protection::table | host_memory::ram_protection::write_log))
             (void)protect_memory(g_backing.ram + (static_cast<u64>(page) << 12),
                            static_cast<size_t>(1) << 12,
                            PROT_READ | PROT_WRITE);
         g_counters.fetch_a_write_faults++;
         handled = true;
-    }
+    } else if (g_fetch_a.page && page < ram_page_count() && g_fetch_a.page[page] == fetch_a_open)
+        handled = true;
     if (handled) g_counters.page_table_write_faults++;
     return handled;
 }
@@ -1140,22 +1228,28 @@ static bool policy_ram_write_fault(u32 page) {
 void prepare_internal_write(u32 physical, bool before) {
     const u32 page = physical >> 12;
     if (page >= ram_page_count()) return;
+    // An open page is settled first, so the write below meets a page that is watched (and protected) or not at all.
+    if (before && g_fetch_a.page && g_fetch_a.page[page] == fetch_a_open) check_fetch_a_page(page, false);
     const bool context_protected =
         g_tables.cached_table_refs && g_tables.cached_table_refs[page];
-    const bool fetch_protected = g_fetch_a.page && g_fetch_a.page[page];
+    const bool fetch_protected = g_fetch_a.page && g_fetch_a.page[page] == fetch_a_watched;
     if (!(context_protected || fetch_protected)) return;
 
     if (before) g_counters.internal_ad_releases++;
     if (before && write_log_protected_page(page)) write_log_store(page, false);
     const i32 protection = before ? (PROT_READ | PROT_WRITE) : PROT_READ;
     if (protect_memory(g_backing.ram + (static_cast<u64>(page) << 12),
-                 static_cast<size_t>(1) << 12, protection) == 0) return;
+                 static_cast<size_t>(1) << 12, protection) == 0) {
+        // What the device wrote is in place: the entries it changed retire their code, as a CPU store's do.
+        if (!before && fetch_protected) check_fetch_a_page(page, true);
+        return;
+    }
     if (context_protected) (void)invalidate_table_dependents(page);
     if (fetch_protected) {
 
-        for (const u32 code_physical_page : g_fetch_a.dependents[page])
+        for (const fetch_a_dependent &d : g_fetch_a.dependents[page])
         {
-            host_dispatch_invalidate(code_physical_page);
+            host_dispatch_invalidate(d.code_page);
             g_counters.dispatch_fetch_a_retires++;
         }
         g_fetch_a.dependents[page].clear();
@@ -1271,11 +1365,16 @@ bool watch_fetch_a_page(u32 structure_physical, u32 code_physical_page) {
     if (!g_backing.ram || !g_fetch_a.page) return false;
     const u32 page = structure_physical >> 12;
     if (page >= ram_page_count()) return false;
+    const u16 slot = static_cast<u16>(structure_physical & 0xffcu);
+    const fetch_a_dependent watched{code_physical_page, slot, fetch_a_entry(page, slot)};
+    if (g_fetch_a.page[page] == fetch_a_open) check_fetch_a_page(page, false);
     if (g_fetch_a.page[page]) {
         auto &dependents = g_fetch_a.dependents[page];
-        if (std::find(dependents.begin(), dependents.end(), code_physical_page) ==
-            dependents.end())
-            dependents.push_back(code_physical_page);
+        const auto same = std::find_if(dependents.begin(), dependents.end(), [&](const fetch_a_dependent &d) {
+            return d.code_page == code_physical_page && d.slot == slot;
+        });
+        if (same == dependents.end()) dependents.push_back(watched);
+        else same->entry = watched.entry;
         host_dispatch_unpark_fetch_a(code_physical_page, page);
         return true;
     }
@@ -1285,34 +1384,13 @@ bool watch_fetch_a_page(u32 structure_physical, u32 code_physical_page) {
         protect_memory(g_backing.ram + (static_cast<u64>(page) << 12),
                  static_cast<size_t>(1) << 12, PROT_READ) != 0)
         return false;
-    g_fetch_a.page[page] = 1;
+    g_fetch_a.page[page] = fetch_a_watched;
     g_backing.protection.hold(page, host_memory::ram_protection::fetch_a);
     auto &dependents = g_fetch_a.dependents[page];
     dependents.clear();
-    dependents.push_back(code_physical_page);
+    dependents.push_back(watched);
     g_counters.fetch_a_watches++;
-
-    if (write_alias_possible(page)) {
-        for (window_context *context : g_context_set.all) {
-            for (u32 n = 0; n < context->mapped_linear_pages; n++) {
-                const u32 linear_page = context->mapped_linear_page[n];
-                if (!(context->mapping_flags[linear_page] & (WRITE_VIEWS | write_probe_alias))) continue;
-                const u32 mapped = __atomic_load_n(&context->physical_page[linear_page],
-                                                   __ATOMIC_ACQUIRE);
-                if (mapped != page + 1) continue;
-                revoke_views(context->pool, static_cast<u64>(linear_page) << 12,
-                                 static_cast<size_t>(1) << 12, context->mapping_flags[linear_page] & (WRITE_VIEWS | write_probe_alias));
-                context->mapping_flags[linear_page] &= static_cast<u8>(~(WRITE_VIEWS | write_probe_alias));
-                if (!context->mapping_flags[linear_page]) {
-                    __atomic_store_n(&context->physical_page[linear_page], 0,
-                                     __ATOMIC_RELEASE);
-                    if (context->translation_permissions)
-                        context->translation_permissions[linear_page] = 0;
-                }
-            }
-        }
-        write_aliases_revoked(page);
-    }
+    revoke_fetch_a_write_aliases(page);
     host_dispatch_unpark_fetch_a(code_physical_page, page);
     return true;
 }
@@ -1322,7 +1400,7 @@ bool write_alias_requires_fault(u32 physical) {
     const u32 page = physical >> 12;
     if (page >= ram_page_count()) return false;
     return (g_tables.cached_table_refs && g_tables.cached_table_refs[page]) ||
-           (g_fetch_a.page && g_fetch_a.page[page]);
+           (g_fetch_a.page && g_fetch_a.page[page] == fetch_a_watched);
 }
 
 static bool policy_write_alias_requires_fault(u32 physical) { return write_alias_requires_fault(physical); }
