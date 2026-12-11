@@ -528,6 +528,8 @@ public:
     bool rtc_booted{false};             // initial seed done this session
     i64 pinned_rtc_epoch{-1};
     bool bench_isolate_saves{false};
+    // apply_configured_resource_bindings is putting the remembered media back: what it binds is not a new choice.
+    bool restoring_resource_bindings{false};
     std::string record_scratch_dir;
     u64 record_scratch_sequence{};
     std::string scratch_card_path(const physical_io_device &pio);

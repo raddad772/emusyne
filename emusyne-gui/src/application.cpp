@@ -16830,7 +16830,21 @@ void imgui_emusyne_app::do_play()
                 const resource_binding_instance *binding =
                     fsys->machine->devices->find_resource_binding(reference.id);
 #if EMUSYNE_HAS_CORE(xbox)
-                if ((!binding || binding->backing_path.empty()) && which == jsm::systems::XBOX) {
+                // The Xbox powers on with the disk Settings > Xbox names (or one chosen just now), whatever its slot
+                // kept from the last power-on: a running machine keeps its disk.
+                bool other_disk = false;
+                if (binding && !binding->backing_path.empty() && which == jsm::systems::XBOX && !fsys->bench_isolate_saves) {
+                    const std::string wanted = xbox_disk_override.empty() ? settings.get_xbox_hard_disk() : xbox_disk_override;
+                    std::error_code same_error;
+                    other_disk = !wanted.empty() && std::filesystem::exists(wanted, same_error) &&
+                                 !std::filesystem::equivalent(wanted, binding->backing_path, same_error);
+                }
+                // The old disk leaves first, as from the slot by hand: its NVRAM (EEPROM, CMOS) goes back with it.
+                if (other_disk) {
+                    fsys->eject_launch_resource(reference.id.value, CAP_power_on, false);
+                    binding = nullptr;
+                }
+                if ((!binding || binding->backing_path.empty() || other_disk) && which == jsm::systems::XBOX) {
                     // The disk chosen just now, else the one the Xbox last played on, else its own.
                     std::string path = std::move(xbox_disk_override);
                     xbox_disk_override.clear();
@@ -16881,7 +16895,7 @@ void imgui_emusyne_app::do_play()
                             });
                         return;
                     }
-                    if (!fsys->bind_launch_resource(reference.id.value, path.c_str(), CAP_power_on, false, false)) {
+                    if (!fsys->bind_launch_resource(reference.id.value, path.c_str(), CAP_power_on, false, !fsys->bench_isolate_saves)) {
                         const std::string detail =
                             fsys->media_refusal.empty() ? path : path + "\n\n" + fsys->media_refusal + ".";
                         show_app_notice("Could not attach the Xbox hard disk", detail);

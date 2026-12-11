@@ -4086,6 +4086,12 @@ bool full_system::bind_launch_resource(std::string_view slot_id, const char *pat
         const std::string stable_slot_id(slot_id);
         if (machine_bundle_id.empty())
             app_settings->set_resource_binding_path(sys->kind, stable_slot_id.c_str(), path);
+        // An Xbox hard disk put in the slot by hand is the one its games play on from now on (Settings > Xbox).
+        const resource_description &r = *target.resource;
+        if (sys->kind == jsm::systems::XBOX && !bench_isolate_saves && !restoring_resource_bindings &&
+            r.kind == RK_block_storage && r.bind_phase == CAP_power_on && r.writable && r.map_host_file &&
+            qcow2_host::is_xbox_hard_disk(path))
+            app_settings->set_xbox_hard_disk(path);
     }
     if (remember && !machine_bundle_id.empty()) persist_machine_bundle();
     return true;
@@ -4108,6 +4114,7 @@ bool full_system::apply_configured_resource_bindings(AppSettings *settings, std:
     bool success = true;
     missing_resources.clear();
     const bool applying_overrides = use_resource_binding_overrides;
+    restoring_resource_bindings = true;
     for (const resource_reference_description &reference : construction_request.mode->launch_resources) {
         const std::string slot_id(reference.id.value);
         if (slot_id == launch_slot) continue;
@@ -4148,6 +4155,7 @@ bool full_system::apply_configured_resource_bindings(AppSettings *settings, std:
     }
     use_resource_binding_overrides = false;
     resource_binding_overrides.clear();
+    restoring_resource_bindings = false;
     return success;
 }
 
