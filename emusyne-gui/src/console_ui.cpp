@@ -2394,7 +2394,35 @@ std::vector<console_ui::settings_row> console_ui::settings_rows(imgui_emusyne_ap
         rows.push_back({settings_row::stick_dpad, "Left stick as D-pad"});
         // A Steam Deck's own controller: its rumble as Steam plays it, or as two simulated motors (gp::set_deck_rumble).
         if (gp::deck_rumble_available()) rows.push_back({settings_row::deck_rumble, "Rumble"});
-        if (const int sticks = settings_live ? game_sticks(app, core_key) : 0) {
+        if (settings_live && game_sticks(app, core_key) == 2) {
+            // Each controller's own, by port: a pad's sticks and triggers, a Steel Battalion controller's levers,
+            // sight stick and pedals.
+            for (const controller_port &port : assignable_ports(app, core_key)) {
+                if (!port.occupant || light_gun_type(*port.occupant)) continue;
+                const int n = port.number;
+                rows.push_back({settings_row::heading, "This game: controller " + std::to_string(n)});
+                if (port.occupant->id.value == "xbox.steel_battalion") {
+                    static constexpr std::pair<const char *, const char *> controls[]{
+                        {"aim_x", "Aiming lever X"}, {"aim_y", "Aiming lever Y"}, {"rotation", "Rotation lever"},
+                        {"sight_x", "Sight change X"}, {"sight_y", "Sight change Y"}, {"pedal_left", "Left pedal"},
+                        {"pedal_middle", "Middle pedal"}, {"pedal_right", "Right pedal"}};
+                    for (const auto &[name, label] : controls) {
+                        const std::string key = std::string("sb.") + name;
+                        rows.push_back({settings_row::game_input_flag, std::string(label) + " invert", key + ".invert", 0, 0, n});
+                        rows.push_back({settings_row::game_input_percent, std::string(label) + " dead zone", key + ".dead_zone", 0, 0, n});
+                    }
+                    continue;
+                }
+                rows.push_back({settings_row::game_input_flag, "Left stick invert X", "invert_x", 0, 0, n});
+                rows.push_back({settings_row::invert_y, "Left stick invert Y", "", 0, 0, n});
+                rows.push_back({settings_row::game_input_flag, "Right stick invert X", "invert_right_x", 0, 0, n});
+                rows.push_back({settings_row::invert_y, "Right stick invert Y", "", 1, 0, n});
+                rows.push_back({settings_row::stick_dead_zone, "Left stick anti-dead zone", "", 0, 0, n});
+                rows.push_back({settings_row::stick_dead_zone, "Right stick anti-dead zone", "", 1, 0, n});
+                rows.push_back({settings_row::trigger_dead_zone, "Left trigger anti-dead zone", "", 0, 0, n});
+                rows.push_back({settings_row::trigger_dead_zone, "Right trigger anti-dead zone", "", 1, 0, n});
+            }
+        } else if (const int sticks = settings_live ? game_sticks(app, core_key) : 0) {
             const bool two = sticks == 2;
             rows.push_back({settings_row::heading, "This game"});
             rows.push_back({settings_row::invert_y, two ? "Left stick invert Y" : "Stick invert Y", "", 0});
@@ -2563,8 +2591,8 @@ static int game_dead_zone(imgui_emusyne_app &app, const console_ui::settings_row
                           const std::string &game_id) {
     const bool right = row.index != 0;
     return row.kind == console_ui::settings_row::stick_dead_zone
-        ? app.settings.get_game_input_dead_zone(core_key, game_id.c_str(), 1, right)
-        : app.settings.get_game_input_trigger_dead_zone(core_key, game_id.c_str(), 1, right);
+        ? app.settings.get_game_input_dead_zone(core_key, game_id.c_str(), row.port, right)
+        : app.settings.get_game_input_trigger_dead_zone(core_key, game_id.c_str(), row.port, right);
 }
 static void set_game_dead_zone(imgui_emusyne_app &app, const console_ui::settings_row &row, const char *core_key,
                                const std::string &game_id, int percent) {
@@ -2572,13 +2600,13 @@ static void set_game_dead_zone(imgui_emusyne_app &app, const console_ui::setting
     percent = std::clamp(percent / dead_zone_step * dead_zone_step, 0, 95);
     const bool right = row.index != 0;
     if (row.kind == console_ui::settings_row::stick_dead_zone)
-        app.settings.set_game_input_dead_zone(core_key, game_id.c_str(), 1, right, percent);
-    else app.settings.set_game_input_trigger_dead_zone(core_key, game_id.c_str(), 1, right, percent);
+        app.settings.set_game_input_dead_zone(core_key, game_id.c_str(), row.port, right, percent);
+    else app.settings.set_game_input_trigger_dead_zone(core_key, game_id.c_str(), row.port, right, percent);
 }
 static bool game_inverted(imgui_emusyne_app &app, const console_ui::settings_row &row, const char *core_key,
                           const std::string &game_id) {
-    return row.index ? app.settings.get_game_input_invert_right_y(core_key, game_id.c_str(), 1)
-                     : app.settings.get_game_input_invert_y(core_key, game_id.c_str(), 1);
+    return row.index ? app.settings.get_game_input_invert_right_y(core_key, game_id.c_str(), row.port)
+                     : app.settings.get_game_input_invert_y(core_key, game_id.c_str(), row.port);
 }
 
 // An Xbox hardware row's field and its value, as Settings keeps the machine its games start with.
@@ -2837,8 +2865,21 @@ void console_ui::change_setting(imgui_emusyne_app &app, const settings_row &row,
         const std::string game_id = app.fsys ? app.fsys->game_settings_id() : std::string();
         if (!core_key || game_id.empty()) return;
         const bool now = game_inverted(app, row, core_key, game_id);
-        if (row.index) app.settings.set_game_input_invert_right_y(core_key, game_id.c_str(), 1, !now);
-        else app.settings.set_game_input_invert_y(core_key, game_id.c_str(), 1, !now);
+        if (row.index) app.settings.set_game_input_invert_right_y(core_key, game_id.c_str(), row.port, !now);
+        else app.settings.set_game_input_invert_y(core_key, game_id.c_str(), row.port, !now);
+        break;
+    }
+    case settings_row::game_input_flag: case settings_row::game_input_percent: {
+        const std::string game_id = app.fsys ? app.fsys->game_settings_id() : std::string();
+        if (!core_key || game_id.empty()) return;
+        if (row.kind == settings_row::game_input_flag)
+            app.settings.set_game_input_flag(core_key, game_id.c_str(), row.port, row.key,
+                                             !app.settings.get_game_input_flag(core_key, game_id.c_str(), row.port, row.key));
+        else {
+            const int now = app.settings.get_game_input_percent(core_key, game_id.c_str(), row.port, row.key);
+            app.settings.set_game_input_percent(core_key, game_id.c_str(), row.port, row.key,
+                std::clamp((now / dead_zone_step + (step ? step : 1)) * dead_zone_step, 0, 95));
+        }
         break;
     }
     case settings_row::stick_dead_zone: case settings_row::trigger_dead_zone: {
@@ -3085,6 +3126,14 @@ static std::string setting_value(imgui_emusyne_app &app, const console_ui::setti
         const int percent = game_dead_zone(app, row, core_key, game_id);
         return percent ? std::to_string(percent) + "%" : "Off";
     }
+    case console_ui::settings_row::game_input_flag: case console_ui::settings_row::game_input_percent: {
+        const std::string game_id = app.fsys ? app.fsys->game_settings_id() : std::string();
+        if (!core_key || game_id.empty()) return "";
+        if (row.kind == console_ui::settings_row::game_input_flag)
+            return app.settings.get_game_input_flag(core_key, game_id.c_str(), row.port, row.key) ? "On" : "Off";
+        const int percent = app.settings.get_game_input_percent(core_key, game_id.c_str(), row.port, row.key);
+        return percent ? std::to_string(percent) + "%" : "Off";
+    }
     case console_ui::settings_row::window_mode: return app.console.windowed ? "In a window" : "Fullscreen";
     case console_ui::settings_row::full_gui: return app.console.active ? "Off" : "On";
     case console_ui::settings_row::perf_log: return app.settings.get_setting_int("perf_log", 1) ? "On" : "Off";
@@ -3155,6 +3204,7 @@ static bool cycles(const console_ui::settings_row &row, std::vector<jsm_core_opt
     case row_t::model: case row_t::advanced_toggle: case row_t::audio_preset: case row_t::audio_rate: case row_t::audio_ramp:
     case row_t::fast_forward: case row_t::on_boot: case row_t::stick_dpad: case row_t::pad_player:
     case row_t::keyboard_player: case row_t::mouse_port: case row_t::port_device: case row_t::deck_rumble: case row_t::invert_y: case row_t::stick_dead_zone:
+    case row_t::game_input_flag: case row_t::game_input_percent:
     case row_t::trigger_dead_zone: case row_t::window_mode: case row_t::full_gui: case row_t::perf_log:
     case row_t::inspector_memory: case row_t::system: case row_t::xbox_hardware: case row_t::mic_enabled:
     case row_t::mic_mode: case row_t::mic_indicator: case row_t::mic_input: case row_t::mic_gain:
@@ -3488,11 +3538,20 @@ void console_ui::render_settings(imgui_emusyne_app &app, ImDrawList *dl, float s
             help = "What is plugged in here (a controller, a light gun, a memory unit...), at once. The game's "
                    "peripheral profile keeps it. A light gun aims with the mouse: left click fires, right click "
                    "reloads (a shot off the screen).";
-        } else if (row.kind == settings_row::invert_y) {
-            help = "This game's, for the first controller.";
+        } else if (row.kind == settings_row::invert_y || (row.kind == settings_row::game_input_flag &&
+                                                          !row.key.starts_with("sb.pedal"))) {
+            help = "This game's, for this controller.";
+        } else if (row.kind == settings_row::game_input_flag) {
+            help = "Reverses this pedal's travel: this game's, for this controller.";
+        } else if (row.kind == settings_row::game_input_percent) {
+            help = row.key.starts_with("sb.pedal")
+                ? "The game's own dead zone at the pedal's rest end, which its lightest press skips: this game's, "
+                  "for this controller."
+                : "The game's own dead zone around the centre, which the smallest move skips: this game's, for this "
+                  "controller.";
         } else if (row.kind == settings_row::stick_dead_zone || row.kind == settings_row::trigger_dead_zone) {
             help = "The game's own dead zone, which the stick or trigger skips (anti-dead zone): this game's, for "
-                   "the first controller.";
+                   "this controller.";
         } else if (row.kind == settings_row::mic_enabled) {
             help = "Every microphone a voice device uses (the Xbox Communicator's). Off: none is open. The Microphone "
                    "on/off hotkey switches it too.";
