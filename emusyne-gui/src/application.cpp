@@ -268,9 +268,8 @@ static void push_timed_mouse(const timed_mouse_event &event) {
     if (g_timed_mouse_queue.size() >= 8192) g_timed_mouse_queue.pop_front(); // nobody draining
     g_timed_mouse_queue.push_back(event);
 }
-// The host display's refresh, for a machine whose vblanks follow it (the Xbox in dynamic timing): a
-// display link stamps each refresh in the host's counter (mach_absolute_time), with the period in
-// its ticks; 0 while unknown.
+// The host display's refresh, for the window's paced presents: a display link stamps each refresh in the host's
+// counter (mach_absolute_time), with the period in its ticks; 0 while unknown.
 static std::atomic<u64> g_host_vsync{0}, g_host_vsync_period{0};
 #ifdef __APPLE__
 #pragma clang diagnostic push
@@ -320,7 +319,6 @@ static void stop_host_vsync() {
     g_host_vsync_period.store(0, std::memory_order_release);
 }
 #pragma clang diagnostic pop
-static u64 host_counter_now() { return mach_absolute_time(); }
 static double host_ns_per_tick() {
     static const double ns_per_tick = [] {
         mach_timebase_info_data_t timebase{};
@@ -363,8 +361,7 @@ static bool refresh_later(u64 refresh) {
 #elif defined(_WIN32)
 // Windows: the window's refresh from the desktop compositor (DwmGetCompositionTimingInfo: its last vblank and
 // period in QueryPerformanceCounter ticks), read as each window frame starts. The window's Xbox frames present
-// just before a refresh with it. It is the window's alone: the machine's vblanks keep their own clock
-// (host_counter_now stays 0, so nothing pairs the two).
+// just before a refresh with it.
 #include <dwmapi.h>
 #undef interface // COM's, which <dwmapi.h> brings: a name this file uses
 static std::atomic<u64> g_window_vsync{0}, g_window_vsync_period{0};
@@ -421,7 +418,6 @@ static bool refresh_later(u64 refresh) {
     const u64 period = g_window_vsync_period.load(std::memory_order_relaxed), now = window_counter_now();
     return refresh && period && now > refresh + period / 2 && now < refresh + period + period / 2;
 }
-static u64 host_counter_now() { return 0; }
 #else
 static void start_host_vsync(SDL_Window *) {}
 static void stop_host_vsync() {}
@@ -431,7 +427,6 @@ static std::chrono::steady_clock::time_point before_refresh(u64, u64) { return {
 static void sleep_before_refresh(u64, u64) {}
 static u64 late_for_refresh(u64, u64) { return 0; }
 static bool refresh_later(u64) { return false; }
-static u64 host_counter_now() { return 0; }
 #endif
 #if !defined(_WIN32) || defined(__APPLE__)
 static void poll_window_vsync() {}
@@ -4108,7 +4103,6 @@ void imgui_emusyne_app::emu_thread_produce()
     if (xbox_mt) {
         auto &xbox = *static_cast<XBOX::core *>(fsys->sys);
         xbox.skip_frame_output = skip_output;
-        xbox.frontend_host_counter = host_counter_now(); // pairs the host's counter with the guest's
     }
 #endif
 #if EMUSYNE_HAS_CORE(pc)
@@ -4655,11 +4649,7 @@ void imgui_emusyne_app::gui_mt_start()
         // On a fixed clock the window shows each frame as the renderer composes it: the machine
         // never waits for one (XBOX::core::exact_frame_output).
         xbox.exact_frame_output = false;
-        // The Xbox's vblanks follow the host display's refresh under dynamic timing, which the
-        // machine may switch to at any frame.
         start_host_vsync(device ? device->window : nullptr);
-        xbox.host_vsync = &g_host_vsync;
-        xbox.host_vsync_period = &g_host_vsync_period;
         // The machine runs once the renderer's generic pipelines are built (preparing_xbox_shaders
         // shows their progress): no draw waits for one, and under dynamic timing no such wait
         // becomes guest time (an SMC boot challenge expiring).

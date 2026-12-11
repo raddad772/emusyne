@@ -494,8 +494,6 @@ void core::dynamic_refresh_tsc() {
                                  cpu.dynamic_tsc_base, cpu.dynamic_tsc_per_tick);
 }
 
-static constexpr i64 host_vsync_offset_us = 1000;
-
 void core::set_frame_rate(u32 hz) {
     frame_hz = hz;
     frame_cycles = timing_hz / hz;
@@ -517,16 +515,7 @@ void core::dynamic_resume() {
         std::abort();
     }
     const u64 counter = dynamic.host.counter();
-    if (frontend_host_counter) {
-        const i64 offset = static_cast<i64>(counter - frontend_host_counter);
-        if (!host_counter_paired || offset < host_counter_offset) host_counter_offset = offset;
-        host_counter_paired = true;
-        frontend_host_counter = 0;
-    }
     auto &clock = dynamic.clock;
-    clock.display_refresh = host_counter_paired ? host_vsync : nullptr;
-    clock.display_period = host_counter_paired ? host_vsync_period : nullptr;
-    clock.display_offset = host_counter_offset + host_vsync_offset_us * static_cast<i64>(dynamic.host.counter_hz) / 1'000'000;
     const bool resumed = play_signaled.exchange(false, std::memory_order_acq_rel);
     // The encoder's frame rate changed (set_frame_rate): the clock's frames follow from here.
     const bool reframed = clock.anchored && clock.board_frame != frame_cycles;

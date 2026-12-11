@@ -321,11 +321,6 @@ struct core final : jsm_system {
     bool skip_frame_output{};
     bool exact_frame_output{true};
     std::atomic<bool> frontend_shows_renderer_display{false};
-    // mach_absolute_time on an Apple host ticks as the guest's counter does, an offset apart.
-    const std::atomic<u64> *host_vsync{}, *host_vsync_period{};
-    u64 frontend_host_counter{};
-    i64 host_counter_offset{};
-    bool host_counter_paired{};
     [[nodiscard]] u64 board_at(u64 counter) const { return dynamic.clock.board_at(counter); }
     [[nodiscard]] u64 counter_at(u64 board) const { return dynamic.clock.counter_at(board); }
     [[nodiscard]] u64 now() const {
