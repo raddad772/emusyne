@@ -609,13 +609,17 @@ u32 core::finish_frame() {
         // Frames end on the grid the vblanks keep: frame n at n frames of board time (the wall clock's), whatever
         // time this one starts at. A frame the host could not run in time is skipped; the cadence never moves.
         const u64 now_board = std::max(master_cycles, board_at(dynamic.host.counter()));
+        u64 passed = 0;
         while (frame_event_at <= now_board) {
             frame_event_at += loop_steps.next();
-            dynamic.frames_skipped++;
+            ++passed;
         }
+        dynamic.frames_skipped += passed;
         run_cycles(frame_event_at - master_cycles);
         frame_event_at += loop_steps.next();
-        if (!stopped.valid) ++frames;
+        // The machine's frame count follows the grid: a frame the host ran late covers the ones it passed, as the
+        // vblanks did (the frame rate shown and the speed count them).
+        if (!stopped.valid) frames += 1 + passed;
         diagnostics.start_eip_census();
         if (!skip_frame_output && frontend_shows_renderer_display.load(std::memory_order_relaxed)) {
             picture_for(scanned_geometry());
