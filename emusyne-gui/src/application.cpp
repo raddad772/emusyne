@@ -2066,7 +2066,7 @@ void imgui_emusyne_app::tick_perf_log(const ImGuiIO &io)
     perf_log_second second;
     const SDL_WindowFlags window = device && device->window ? SDL_GetWindowFlags(device->window) : 0;
     const bool minimized = window & SDL_WINDOW_MINIMIZED;
-    second.counted = f->run_state == FSS_play && !console.in_menu() && !minimized;
+    second.counted = f->run_state == FSS_play && (!console.in_menu() || menus_keep_running()) && !minimized;
     second.emu_fps = f->actual_fps;
     second.present_fps = io.Framerate;
     if (f->guest_mhz_available) {
@@ -11504,6 +11504,12 @@ void imgui_emusyne_app::render_main_menu_bar()
             if (is_playing) pause_unless_online();
             else            do_play();
         }
+        bool keep_running = settings.get_setting_bool("keep_running_with_menus", false);
+        if (ImGui::MenuItem("Keep running with menus open", nullptr, &keep_running))
+            settings.set_setting_bool("keep_running_with_menus", keep_running);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Menus open over the running game instead of pausing it; the game sees the controls let go.\n"
+                              "Pause still pauses.");
         const bool powered_on = has_sys && fsys->machine && fsys->machine->devices &&
             fsys->machine->devices->power_state() == SPS_on;
         if (ImGui::MenuItem("Power Off", nullptr, false, powered_on)) do_power_off();
@@ -17153,6 +17159,11 @@ bool imgui_emusyne_app::online() const
     return at != 0 && now - at < 10'000'000'000;
 }
 
+bool imgui_emusyne_app::menus_keep_running() const
+{
+    return online() || settings.get_setting_bool("keep_running_with_menus", false);
+}
+
 bool imgui_emusyne_app::pause_unless_online()
 {
     if (!online()) {
@@ -17627,7 +17638,7 @@ void imgui_emusyne_app::mainloop(ImGuiIO& io) {
                 // forever against a worker still parked by the previous pause once the token
                 // pipeline has drained (pause -> drain -> play deadlock).
                 const bool menu_open_now = ImGui::IsPopupOpen(
-                    "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) && !online();
+                    "", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) && !menus_keep_running();
                 const bool worker_paused =
                     fsys->run_state != FSS_play || (menu_open_now && !benchmark_mode) || host_sleeping;
                 tell_core_running(!worker_paused);
@@ -17773,7 +17784,7 @@ void imgui_emusyne_app::mainloop(ImGuiIO& io) {
             // Online a break the guest hits (a breakpoint) does not stop the machine: dbg_break logs it instead.
             ::dbg.suppress_break = is_online;
         }
-        menu_over_running_game = !benchmark_mode && is_online &&
+        menu_over_running_game = !benchmark_mode && menus_keep_running() &&
             (ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) || console.holds_input() ||
              notice_panel_open());
         { u64 _in0=SDL_GetTicksNS();
@@ -17925,7 +17936,7 @@ void imgui_emusyne_app::mainloop(ImGuiIO& io) {
 
         // Pause emulation while any menu is open (avoids missed inputs / desyncs). Online it keeps running: a pause
         // would drop the game from its match, so the menu opens over it (menu_over_running_game).
-        bool menu_open = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) && !online();
+        bool menu_open = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) && !menus_keep_running();
         if (benchmark_mode && fsys) { fsys->run_state = FSS_play; menu_open = false; } // bench: force play, ignore focus/menu
         // Live MT: mirror the pause conditions onto the emu thread (it only checks run_state itself), and
         // publish the fast-forward speed so the emu thread's pacer can skip its sleep while FF is held.

@@ -311,6 +311,9 @@ struct imgui_emusyne_app {
     // game from its match (Insignia), so while online nothing pauses it: menus and notices open over the running
     // game, which sees the host's input released meanwhile.
     [[nodiscard]] bool online() const;
+    // Menus open over the running game instead of pausing it: online, or by the "Keep running with menus open"
+    // setting. An explicit pause still pauses (pause_unless_online).
+    [[nodiscard]] bool menus_keep_running() const;
     // A pause asked for (the Pause hotkey, menu item or button): paused, or online a notice instead. False when online.
     bool pause_unless_online();
     // What online refuses, said where the user asked for it: the status line, and the console UI's toast.
