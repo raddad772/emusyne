@@ -2270,6 +2270,36 @@ void AppSettings::move_game_settings(const char *core_key, const char *from, con
     if (moved) save();
 }
 
+bool AppSettings::get_game_input_flag(const char* core_key, const char* game_id, int player, const std::string &key) const
+{
+    const std::string sec = game_input_section(core_key, game_id, player);
+    if (sec.empty() || !m_ini.has(sec) || !m_ini.get(sec).has(key)) return false;
+    try { return std::stoi(m_ini.get(sec).get(key)) != 0; } catch (...) { return false; }
+}
+
+void AppSettings::set_game_input_flag(const char* core_key, const char* game_id, int player, const std::string &key, bool on)
+{
+    const std::string sec = game_input_section(core_key, game_id, player);
+    if (sec.empty() || key.empty()) return;
+    m_ini[sec][key] = on ? "1" : "0";
+    save();
+}
+
+int AppSettings::get_game_input_percent(const char* core_key, const char* game_id, int player, const std::string &key) const
+{
+    const std::string sec = game_input_section(core_key, game_id, player);
+    if (sec.empty() || !m_ini.has(sec) || !m_ini.get(sec).has(key)) return 0;
+    try { return std::clamp(std::stoi(m_ini.get(sec).get(key)), 0, 95); } catch (...) { return 0; }
+}
+
+void AppSettings::set_game_input_percent(const char* core_key, const char* game_id, int player, const std::string &key, int percent)
+{
+    const std::string sec = game_input_section(core_key, game_id, player);
+    if (sec.empty() || key.empty()) return;
+    m_ini[sec][key] = std::to_string(std::clamp(percent, 0, 95));
+    save();
+}
+
 bool AppSettings::get_game_input_invert_y(const char* core_key, const char* game_id, int player) const
 {
     std::string sec = game_input_section(core_key, game_id, player);

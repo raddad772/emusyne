@@ -5655,6 +5655,11 @@ static bool update_input(full_system *fsys, AppSettings &settings, const char *c
             settings.get_game_input_trigger_dead_zone(core_key, game_input_id.c_str(), pnum + 1, true) / 100.0f};
         // Named devices reach the machine unless the free camera has the host's input.
         const bool devices_on = !input_withheld;
+        // A Steel Battalion controller's analog controls take their own switch and dead zone each (sb.<axis>.*); a
+        // pad's sticks the pad's.
+        const device_instance *port_device = controller_interface && fsys->machine && fsys->machine->devices
+            ? fsys->machine->devices->find_device(controller_interface->owner_id) : nullptr;
+        const bool steel_battalion = port_device && port_device->type && port_device->type->id.value == "xbox.steel_battalion";
         for (size_t axis_place = 0; axis_place < ctr->analog_axes.size(); ++axis_place) {
             auto &aa = ctr->analog_axes[axis_place];
             if (!aa.enabled) {
@@ -5704,15 +5709,26 @@ static bool update_input(full_system *fsys, AppSettings &settings, const char *c
                 stick_pad = padix;
                 stick_axis = entry.auto_axis;
             }
+            const bool steel_axis = steel_battalion && aa.max == 65535;
+            const std::string steel_key = steel_axis ? std::string("sb.") + aa.name : std::string();
             if (moved) {
-                if (!one_sided && stick_pad >= 0) v = eliminate_dead_zone(v, stick_pad, stick_axis);
+                if (!one_sided && stick_pad >= 0 && !steel_axis) v = eliminate_dead_zone(v, stick_pad, stick_axis);
                 if (inverted) v = -v;
+                if (steel_axis) {
+                    // A lever or the stick: its dead zone around the centre. A pedal: at its rest end (below).
+                    const float skip = settings.get_game_input_percent(core_key, game_input_id.c_str(), pnum + 1, steel_key + ".dead_zone") / 100.0f;
+                    if (!one_sided && skip > 0.0f) v = v < 0 ? -AppSettings::dead_zone_reach(-v, skip) : AppSettings::dead_zone_reach(v, skip);
+                }
                 u32 gval;
                 if (one_sided) {
                     // An axis that rests at one end (a pedal) presses it over its whole travel.
                     if (full) v = (v + 1.0f) * 0.5f;
                     v = v < 0 ? 0 : v > 1 ? 1 : v;
-                    const float skip = is_trig ? skip_trigger_dead_zone[strstr(aa.name, "right") != nullptr] : 0.0f;
+                    if (steel_axis && settings.get_game_input_flag(core_key, game_input_id.c_str(), pnum + 1, steel_key + ".invert"))
+                        v = 1.0f - v;
+                    const float skip = steel_axis
+                        ? settings.get_game_input_percent(core_key, game_input_id.c_str(), pnum + 1, steel_key + ".dead_zone") / 100.0f
+                        : is_trig ? skip_trigger_dead_zone[strstr(aa.name, "right") != nullptr] : 0.0f;
                     if (skip > 0.0f) v = AppSettings::dead_zone_reach(v, skip);
                     gval = low + static_cast<u32>(v * span);
                 }
@@ -5723,12 +5739,24 @@ static bool update_input(full_system *fsys, AppSettings &settings, const char *c
             }
             aa.physical_value = value;
             aa.resolve_input();
+            if (steel_axis) {
+                if (!one_sided && settings.get_game_input_flag(core_key, game_input_id.c_str(), pnum + 1, steel_key + ".invert"))
+                    aa.value = aa.value == 0x8000u ? 0x8000u : 0xFFFFu - aa.value;
+                continue;
+            }
+            if (steel_battalion) continue;
             const bool is_y_stick = !is_trig && (strstr(aa.name, "_y") || strstr(aa.name, "vert"));
-            // A right stick's Y has its own switch (a two-stick pad's look axis); the other Y axes share one.
-            const bool right_y = is_y_stick && strstr(aa.name, "right");
-            if (is_y_stick && (right_y ? settings.get_game_input_invert_right_y(core_key, game_input_id.c_str(), pnum + 1)
-                                       : settings.get_game_input_invert_y(core_key, game_input_id.c_str(), pnum + 1)))
-                aa.value = aa.value == 0x8000u ? 0x8000u : 0xFFFFu - aa.value;
+            const bool is_x_stick = !is_trig && (strstr(aa.name, "_x") || strstr(aa.name, "horiz"));
+            // Each stick's X and Y have their own switch (the right stick is a two-stick pad's look axis; some early
+            // games turn the camera the other way); a one-stick pad's are the left's.
+            const bool right_stick = strstr(aa.name, "right") != nullptr;
+            bool invert = false;
+            if (is_y_stick)
+                invert = right_stick ? settings.get_game_input_invert_right_y(core_key, game_input_id.c_str(), pnum + 1)
+                                     : settings.get_game_input_invert_y(core_key, game_input_id.c_str(), pnum + 1);
+            else if (is_x_stick)
+                invert = settings.get_game_input_flag(core_key, game_input_id.c_str(), pnum + 1, right_stick ? "invert_right_x" : "invert_x");
+            if (invert) aa.value = aa.value == 0x8000u ? 0x8000u : 0xFFFFu - aa.value;
         }
     }
 

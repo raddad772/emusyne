@@ -840,7 +840,37 @@ void usb_menu(const panel_state &state, AppSettings &settings, const JSM_CONTROL
     if (!mine && ImGui::SmallButton("How to plug in a real controller")) open_real_steel_battalion_guide();
 }
 
-void draw_panel(panel_state &state, AppSettings &settings, const JSM_CONTROLLER &controller, int port, u64 frames) {
+// The menu bar's This game menu: each analog control's switch and dead zone for the running game (sb.<axis>.*,
+// AppSettings::get_game_input_flag / _percent, by port).
+void game_menu(AppSettings &settings, const std::string &game_id, int port) {
+    if (!ImGui::BeginMenu("This game", !game_id.empty())) return;
+    const char *core_key = AppSettings::sys_to_core_key(jsm::systems::XBOX);
+    static constexpr std::pair<const char *, const char *> controls[]{
+        {"aim_x", "Aiming lever X"}, {"aim_y", "Aiming lever Y"}, {"rotation", "Rotation lever"},
+        {"sight_x", "Sight change X"}, {"sight_y", "Sight change Y"}, {"pedal_left", "Left pedal"},
+        {"pedal_middle", "Middle pedal"}, {"pedal_right", "Right pedal"}};
+    for (const auto &[name, label] : controls) {
+        const std::string key = std::string("sb.") + name;
+        const bool pedal = std::string_view(name).starts_with("pedal");
+        if (!ImGui::BeginMenu(label)) continue;
+        bool inverted = settings.get_game_input_flag(core_key, game_id.c_str(), port, key + ".invert");
+        if (ImGui::MenuItem("Invert", nullptr, inverted)) settings.set_game_input_flag(core_key, game_id.c_str(), port, key + ".invert", !inverted);
+        tooltip(pedal ? "Reverse this pedal's travel (a pedal read the other way round)." : "Invert this control.");
+        int percent = settings.get_game_input_percent(core_key, game_id.c_str(), port, key + ".dead_zone");
+        ImGui::SetNextItemWidth(140.0f);
+        if (ImGui::SliderInt("Dead zone", &percent, 0, 95, percent ? "%d%%" : "Off"))
+            settings.set_game_input_percent(core_key, game_id.c_str(), port, key + ".dead_zone", percent);
+        tooltip(pedal ? "Dead-zone elimination at the pedal's rest end: its lightest press reaches this far, past the "
+                        "game's own dead zone. Off leaves the pedal as it is."
+                      : "Dead-zone elimination around the centre: the smallest move reaches this far, past the game's "
+                        "own dead zone. Off leaves the control as it is.");
+        ImGui::EndMenu();
+    }
+    ImGui::EndMenu();
+}
+
+void draw_panel(panel_state &state, AppSettings &settings, const JSM_CONTROLLER &controller, int port, u64 frames,
+                const std::string &game_id) {
     char title[96];
     std::snprintf(title, sizeof title, "Steel Battalion Controller %d##steel_battalion_panel_%d", port, port);
     // Where the window was left, by port: placed from the settings the first time this run shows it.
@@ -881,6 +911,7 @@ void draw_panel(panel_state &state, AppSettings &settings, const JSM_CONTROLLER 
                 if (ImGui::MenuItem("Close the eject cover", nullptr, false, state.cover_open)) state.cover_open = false;
                 ImGui::EndMenu();
             }
+            game_menu(settings, game_id, port);
             usb_menu(state, settings, controller);
             ImGui::EndMenuBar();
         }
@@ -962,7 +993,7 @@ void steel_battalion_panels(full_system *fsys, AppSettings &settings, bool draw)
         if (link && usb_wanted(settings, state.port)) usb.emplace_back(state.port, link);
         state.real_live = link && link->input(state.real) >= sbc::report_size;
         if (draw && steel_battalion_panel_open(settings))
-            draw_panel(state, settings, pio->controller, state.port, frames);
+            draw_panel(state, settings, pio->controller, state.port, frames, fsys->game_settings_id());
         service(state, pio->controller, frames);
     }
     std::erase_if(panels, [](const auto &entry) { return !entry.second.seen; });

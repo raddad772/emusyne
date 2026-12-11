@@ -355,6 +355,12 @@ public:
     // The same for a trigger: where its smallest press lands, past the game's own dead zone.
     int get_game_input_trigger_dead_zone(const char* core_key, const char* game_id, int player, bool right) const;
     void set_game_input_trigger_dead_zone(const char* core_key, const char* game_id, int player, bool right, int percent);
+    // Another per-game, per-controller value in the same section by its key: a switch (invert_x, invert_right_x,
+    // sb.<axis>.invert) or a percent (sb.<axis>.dead_zone). Absent: off, 0.
+    bool get_game_input_flag(const char* core_key, const char* game_id, int player, const std::string &key) const;
+    void set_game_input_flag(const char* core_key, const char* game_id, int player, const std::string &key, bool on);
+    int get_game_input_percent(const char* core_key, const char* game_id, int player, const std::string &key) const;
+    void set_game_input_percent(const char* core_key, const char* game_id, int player, const std::string &key, int percent);
     // How far out dead-zone elimination puts a stick pushed `length` of the way (its distance from the
     // centre, 1 at full deflection) for a game dead zone of `skip`: at the centre within the rest band, where
     // a resting stick's drift stays still; past it, from the dead zone's edge out to full deflection. A

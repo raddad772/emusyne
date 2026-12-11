@@ -132,6 +132,15 @@ static void trigger_dead_zone_slider(AppSettings &settings, const char *core_key
                           "Raise it until a light press registers; Off leaves the trigger as it is.");
 }
 
+// A per-game switch or percent of one controller (AppSettings::get_game_input_flag / _percent).
+static void game_input_checkbox(AppSettings &settings, const char *core_key, const char *game_id, int port,
+                                const std::string &key, const char *label, const char *tip)
+{
+    bool on = settings.get_game_input_flag(core_key, game_id, port, key);
+    if (ImGui::Checkbox(label, &on)) settings.set_game_input_flag(core_key, game_id, port, key, on);
+    if (tip && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
+}
+
 static void vgap(float w, float h = 0) {
     ImGui::Dummy(ImVec2(w, h > 0 ? h : ImGui::GetFrameHeight()));
 }
@@ -261,7 +270,17 @@ static void render_catalog_controller_layout(const device_interface_description 
     if (fsys && fsys->sys && fsys->sys->kind == jsm::systems::XBOX && fsys->app_settings) {
         const std::string game_id = fsys->game_settings_id();
         const char *core_key = AppSettings::sys_to_core_key(jsm::systems::XBOX);
+        // Each stick's X and Y for the current game: the right stick is the look axis, and some early games turn
+        // the camera the other way.
+        bool invert_y = fsys->app_settings->get_game_input_invert_y(core_key, game_id.c_str(), port);
+        game_input_checkbox(*fsys->app_settings, core_key, game_id.c_str(), port, "invert_x", "Invert left stick X", nullptr);
+        ImGui::SameLine();
+        if (ImGui::Checkbox("Invert left stick Y", &invert_y))
+            fsys->app_settings->set_game_input_invert_y(core_key, game_id.c_str(), port, invert_y);
         bool invert_right_y = fsys->app_settings->get_game_input_invert_right_y(core_key, game_id.c_str(), port);
+        game_input_checkbox(*fsys->app_settings, core_key, game_id.c_str(), port, "invert_right_x", "Invert right stick X",
+                            "Invert this controller's right-stick X axis (turning) for the current game.");
+        ImGui::SameLine();
         if (ImGui::Checkbox("Invert right stick Y", &invert_right_y))
             fsys->app_settings->set_game_input_invert_right_y(core_key, game_id.c_str(), port, invert_right_y);
         if (ImGui::IsItemHovered())
