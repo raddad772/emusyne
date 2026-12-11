@@ -1383,7 +1383,7 @@ int console_ui::notice_panel_frame(imgui_emusyne_app &app, notice_panel &panel, 
         // (online) waits all the same for the buttons that answered to come up before it sees the pads again.
         if (panel.paused && panel.paused == app.fsys && app.fsys && app.fsys->run_state == FSS_pause)
             resume_pending = true;
-        else if (panel.shown && app.fsys && app.fsys->run_state == FSS_play && app.online())
+        else if (panel.shown && app.fsys && app.fsys->run_state == FSS_play && app.menus_keep_running())
             resume_pending = true;
         panel.paused = nullptr;
         panel.shown = false;
@@ -1395,7 +1395,7 @@ int console_ui::notice_panel_frame(imgui_emusyne_app &app, notice_panel &panel, 
     if (first) {
         panel.focus = 0;
         // Online the panel opens over the running game: a pause would drop it from its match.
-        if (app.fsys && app.fsys->run_state == FSS_play && !app.online()) {
+        if (app.fsys && app.fsys->run_state == FSS_play && !app.menus_keep_running()) {
             app.do_pause();
             panel.paused = app.fsys;
         }
@@ -5083,7 +5083,7 @@ void console_ui::render_menu(imgui_emusyne_app &app, ImDrawList *dl, float s, co
     }
 
     // header: a section's title (empty: a divider), which the focus passes over.
-    enum menu_action { resume, save_state, load_state, view_slots, header, quick_option, present_option, rumble, fullscreen, full_gui, game_scale, frame_limit, render_scale, scaling, stats, hard_disk, audio, controllers, settings, save_report, quit };
+    enum menu_action { resume, save_state, load_state, view_slots, header, quick_option, present_option, rumble, fullscreen, full_gui, keep_running, game_scale, frame_limit, render_scale, scaling, stats, hard_disk, audio, controllers, settings, save_report, quit };
     const std::string game_id = app.fsys ? app.fsys->game_settings_id() : std::string();
     // The render scale, this game's own (Default: every game's) or every game's: Auto (Performance, Quality), or a
     // fixed multiple of the resolution, here up to 4x (xbox_catalog.cpp's values; 99 Auto (Quality), 109 1.5x and
@@ -5115,6 +5115,7 @@ void console_ui::render_menu(imgui_emusyne_app &app, ImDrawList *dl, float s, co
     items.push_back({fullscreen, "Fullscreen"});
     items.push_back({full_gui, "Full GUI"});
     items.push_back({stats, "Performance overlay"});
+    items.push_back({keep_running, "Keep running with menus open"});
     std::vector<jsm_core_option> *live_options = app.fsys->sys ? &app.fsys->sys->options : nullptr;
     for (const std::string &key : quick_options(app)) {
         const jsm_core_option *opt = find_option(live_options, key);
@@ -5215,6 +5216,8 @@ void console_ui::render_menu(imgui_emusyne_app &app, ImDrawList *dl, float s, co
         else if (action == present_option) step_present(item.key, step);
         else if (action == rumble) app.settings.set_setting_int("deck_rumble", app.settings.get_setting_int("deck_rumble", 1) == 1 ? 0 : 1);
         else if (action == fullscreen) toggle_fullscreen(app);
+        else if (action == keep_running)
+            app.settings.set_setting_bool("keep_running_with_menus", !app.settings.get_setting_bool("keep_running_with_menus", false));
     };
     if (nav.left || nav.right) {
         if (items[menu_focus].action == full_gui) active ? full_gui_on(app) : set_full_gui(app, false);
@@ -5282,6 +5285,7 @@ void console_ui::render_menu(imgui_emusyne_app &app, ImDrawList *dl, float s, co
         else if (action == rumble) value = app.settings.get_setting_int("deck_rumble", 1) == 1 ? "Simulated motors" : "Standard";
         else if (action == full_gui) value = active ? "Off" : "On";
         else if (action == fullscreen) value = app.fullscreen_mode ? "On" : "Off";
+        else if (action == keep_running) value = app.settings.get_setting_bool("keep_running_with_menus", false) ? "On" : "Off";
         // The label at the left and the value at the right, smaller when the two do not fit the row, and cut
         // short beyond that: never over each other.
         if (!value.empty() && focused) value = "‹ " + value + " ›";
@@ -5329,7 +5333,7 @@ void console_ui::render_menu(imgui_emusyne_app &app, ImDrawList *dl, float s, co
     case game_scale: case render_scale: step_scale(action == game_scale, 1); break;
     case frame_limit: set_xbox_frame_limit_setting(app.settings, game_id, (xbox_frame_limit_setting(app.settings, game_id) + 1) % 4); break;
     case scaling: set_xbox_scaling_setting(app.settings, (xbox_scaling_setting(app.settings) + 1) % 3); break;
-    case quick_option: case present_option: case rumble: case fullscreen: step_item(item, 1); break;
+    case quick_option: case present_option: case rumble: case fullscreen: case keep_running: step_item(item, 1); break;
     case full_gui: active ? full_gui_on(app) : set_full_gui(app, false); break;
     case hard_disk: app.open_xbox_disk_change(); break;
     case audio:
@@ -5567,7 +5571,7 @@ void console_ui::render_in_game(imgui_emusyne_app &app) {
             menu_page = 0;
             menu_focus = 0;
             // Online the menu opens over the running game: a pause would drop it from its match.
-            const bool pause = app.fsys->run_state == FSS_play && !app.online();
+            const bool pause = app.fsys->run_state == FSS_play && !app.menus_keep_running();
             resume_on_close = pause || resume_pending;
             resume_pending = false;
             if (pause) app.do_pause();
