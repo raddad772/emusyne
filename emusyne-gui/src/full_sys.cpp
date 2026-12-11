@@ -4065,9 +4065,10 @@ bool full_system::bind_launch_resource(std::string_view slot_id, const char *pat
     media_refusal.clear();
     const bool backed = add_resource_backing(mfs, path, is_folder, sys->kind, *target.resource, media_refusal, note);
     if (backed && !note.empty()) media_notes.push_back(std::string(path) + ": " + note);
-    // A drive that holds media gives it back before the new media goes in: the machine lets go of what it kept of the
-    // old (an Xbox disk's EEPROM and CMOS) while the old files are still open.
-    if (backed && pio->kind == HID_DISC_DRIVE && pio->disc_drive.media_present && pio->disc_drive.remove_disc)
+    // A frontend disk bound over one the drive still holds: the drive gives the old back first, so the machine lets go
+    // of what it kept of it (an Xbox disk's EEPROM and CMOS) while its files are still open.
+    if (backed && target.resource->frontend_disk && pio->kind == HID_DISC_DRIVE && pio->disc_drive.media_present &&
+        pio->disc_drive.remove_disc)
         pio->disc_drive.remove_disc(sys);
     if (backed && target.resource->frontend_disk) {
         machine_disk_reader = mfs.disc_rd;
