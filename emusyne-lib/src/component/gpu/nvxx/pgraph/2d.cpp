@@ -357,6 +357,18 @@ bool prepare(core &gpu, const object_2d &object, target &t) {
     }
     if (!t.bytes || !dma) return false;
     t.dma = gpu.dma_decode(dma);
+    // A surface in one of the frame buffer's tile regions ends with it: what is drawn there is clipped to the region,
+    // its rows to the region's last line and each row to the pitch. Inferred, not measured on a console: WWE
+    // WrestleMania 21 blits 1023x511 into a 640x480 surface whose region the pushbuffer follows, and runs on one.
+    if (!t.swizzle && t.pitch > 0) {
+        dma_address at;
+        if (gpu.dma_translate(t.dma, t.offset, 1, at) && (at.target == dma_target::local || at.target == dma_target::local_tiled))
+            for (const auto &r : gpu.pfb.tiles.regions) {
+                if (!(r.base & 1) || at.address < (r.base & ~0x3fffu) || at.address > r.limit) continue;
+                t.clip(0, 0, t.pitch / static_cast<s32>(t.bytes), static_cast<s32>((r.limit - at.address + 1) / static_cast<u32>(t.pitch)));
+                break;
+            }
+    }
     t.raw = t.format == 1 || t.format == 5 || t.format == 11;
     // TEXUP's texels are a texture's own format, not the surface's.
     if (object.cls != TEXUP) t.spare = spare_of(t.format);
