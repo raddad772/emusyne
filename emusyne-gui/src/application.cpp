@@ -1624,7 +1624,7 @@ static char g_perf_small[256];
 #if EMUSYNE_HAS_CORE(xbox)
 namespace {
 struct xbox_perf_counts {
-    u64 ns{}, frames{}, flips{}, run{}, busy{}, wait{}, held{}, slept{}, starts{}, overlay{}, gpu{}, timed{};
+    u64 ns{}, frames{}, board{}, flips{}, run{}, busy{}, wait{}, held{}, slept{}, starts{}, overlay{}, gpu{}, timed{};
 };
 struct xbox_perf_rates {
     double guest_fps{}, gpu_load{-1.0};
@@ -1633,7 +1633,7 @@ struct xbox_perf_rates {
 };
 xbox_perf_counts xbox_perf_read(const XBOX::core &xbox, u64 now_ns, u64 run_ns, NVxx_host_renderer *renderer)
 {
-    return {now_ns, xbox.frames, xbox.gpu.guest_frames(), run_ns,
+    return {now_ns, xbox.frames, xbox.master_cycles, xbox.gpu.guest_frames(), run_ns,
             renderer ? renderer->render_busy_ns() : 0, renderer ? renderer->render_wait_ns() : 0,
             xbox.dynamic.pace_wait_ticks, xbox.dynamic.idle_wait_ticks,
             xbox.gpu.scanout_starts, xbox.gpu.pvideo.frames_shown,
@@ -1641,8 +1641,8 @@ xbox_perf_counts xbox_perf_read(const XBOX::core &xbox, u64 now_ns, u64 run_ns, 
 }
 bool xbox_perf_rewound(const xbox_perf_counts &last, const xbox_perf_counts &now)
 {
-    return now.frames < last.frames || now.flips < last.flips || now.run < last.run || now.held < last.held ||
-           now.slept < last.slept || now.starts < last.starts || now.overlay < last.overlay;
+    return now.frames < last.frames || now.board < last.board || now.flips < last.flips || now.run < last.run ||
+           now.held < last.held || now.slept < last.slept || now.starts < last.starts || now.overlay < last.overlay;
 }
 xbox_perf_rates xbox_perf_between(const XBOX::core &xbox, const xbox_perf_counts &last, const xbox_perf_counts &now)
 {
@@ -1657,7 +1657,7 @@ xbox_perf_rates xbox_perf_between(const XBOX::core &xbox, const xbox_perf_counts
                      : -1.0;
     if (now.frames > last.frames) {
         const double frames = static_cast<double>(now.frames - last.frames);
-        r.sim_speed = frames * static_cast<double>(xbox.frame_cycles) / static_cast<double>(XBOX::core::timing_hz) / seconds * 100.0;
+        r.sim_speed = static_cast<double>(now.board - last.board) / static_cast<double>(XBOX::core::timing_hz) / seconds * 100.0;
         const double run = static_cast<double>(now.run - last.run) / 1e6;
         const double waited = static_cast<double>(now.wait - last.wait) / 1e6;
         const double tick_ms = xbox.dynamic.host.counter_hz ? 1e3 / static_cast<double>(xbox.dynamic.host.counter_hz) : 0.0;
