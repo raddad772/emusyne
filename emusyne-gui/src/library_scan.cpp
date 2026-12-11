@@ -28,6 +28,7 @@
 #include "app_settings.h"
 #include "full_sys.h"
 #include "helpers/hardware_catalog.h"
+#include "qcow2_host.h"
 
 namespace fs = std::filesystem;
 
@@ -352,6 +353,13 @@ bool library_scanner::scan(const library_request &request, cached &out) {
         }
         if (is_machine(ext)) { add_machine(path.string()); continue; }
         if (is_xbox_disk(ext)) { add_xbox_disk(path.string()); continue; }
+        // A hard disk xemu keeps raw (.bin, .img, .raw), by its contents: those extensions are other systems' tracks
+        // and dumps too.
+        if (is_track(ext) && !ext_is(ext, ".sub") && in_family(request, jsm::systems::XBOX) &&
+            qcow2_host::is_raw_xbox_disk(path.string())) {
+            add_xbox_disk(path.string());
+            continue;
+        }
         if (is_track(ext) && sheet_dirs.count(path.parent_path())) continue;
         // The chosen model when it takes the file, else the first of the family's that does: a .32x file is the
         // 32X's whatever the model.
