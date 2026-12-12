@@ -15,7 +15,7 @@
 #endif
 
 namespace XBOX {
-// The pull job: on the dynamic clock, uncapped, the GPU's command pull runs on its own host thread while the CPU
+// The pull job: on the dynamic clock, uncapped or paced, the GPU's command pull runs on its own host thread while the CPU
 // runs beside it (every PUT kick; mode 1, for tests, takes only a flip's pull). On by default on every host: under
 // EL1 the job's thread, outside the VM, runs the renderer's host services itself. XBOX_PULL_JOB=0, 1 or 2 overrides
 // it for tests.
@@ -24,7 +24,7 @@ constexpr u32 default_pull_job = 2;
 void core::start_pull_job() {
     const char *v = test_env("XBOX_PULL_JOB");
     const u32 mode = v && *v ? (*v == '0' ? 0u : *v == '1' ? 1u : 2u) : default_pull_job;
-    if (!mode || !dynamic.enabled || dynamic.paced || pull_job.on) return;
+    if (!mode || !dynamic.enabled || pull_job.on) return;
     pull_job.on = true;
     gpu.pull_job_mode = mode;
     pull_job.resting = pull_job.trial = false;
