@@ -27,6 +27,9 @@ float v_w;
 layout(location=8) flat in vec4 v_diffuse_flat;
 layout(location=9) flat in vec4 v_specular_flat;
 layout(location=10) noperspective in float v_line;
+#if defined(NVXX_TARGET_BLEND)||defined(NVXX_READS_TARGET)
+layout(location=12) noperspective in vec2 v_snap; // nvxx.vert: a corner moved to a scaled target's edge
+#endif
 #ifdef NVXX_W_PLANE
 // Each of the primitive's vertices' place on the screen (NDC) times w, and w, as the vertex stage made them.
 layout(location=11) pervertexEXT in vec3 v_plane[3];
@@ -558,7 +561,8 @@ void main(){
     {
         vec4 p=ptex(ds);uvec4 ti=tex_info(ds);vec2 size=vec2(max(ti.x,1u),max(ti.y,1u));
         vec2 uv=p.xy/(abs(p.w)>1e-30?p.w:1.0);if((ti.z&1u)!=0u)uv/=size;
-        vec2 off=(uv-gl_FragCoord.xy/pc.surface_size)*size;
+        // gl_FragCoord is in the scaled target's pixels; a corner the vertex stage moved to the edge moved the pixel, not what it reads.
+        vec2 off=(uv-(gl_FragCoord.xy/((pc.flags&32u)!=0u?2.0*pc.edge_half:1.0)-v_snap)/pc.surface_size)*size;
         if(any(greaterThan(abs(off),vec2(0.25))))atomicOr(far_reads[pc.target_key>>5u],1u<<(pc.target_key&31u));
     }
     set_texel(ds,vec4(0));vec4 k=combine();

@@ -253,7 +253,8 @@ void STAGE(texture_stage)(STAGE_ONLY) {
     else t[s]=STAGE(sample_stage)(PASS_AND uv,0.0);
 #ifdef NVXX_READS_TARGET
     if((pc.flags&8192u)!=0u&&s==((pc.flags>>11)&3u)){
-        vec2 off=(uv-gl_FragCoord.xy/pc.surface_size)*size;
+        // gl_FragCoord is in the scaled target's pixels; a corner the vertex stage moved to the edge moved the pixel, not what it reads.
+        vec2 off=(uv-(gl_FragCoord.xy/((pc.flags&32u)!=0u?2.0*pc.edge_half:1.0)-v_snap)/pc.surface_size)*size;
         if(any(greaterThan(abs(off),vec2(0.25))))atomicOr(far_reads[pc.target_key>>5u],1u<<(pc.target_key&31u));
         t[s]=target_texel;
     }

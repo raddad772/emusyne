@@ -28,6 +28,9 @@ layout(location=7) noperspective out float v_q;
 layout(location=8) flat out vec4 v_diffuse_flat;
 layout(location=9) flat out vec4 v_specular_flat;
 layout(location=10) noperspective out float v_line;
+// How far a scaled target's corner on the first pixel's centre was moved to the edge (below), for the fragment
+// stage's check of a draw that reads the pixel it draws.
+layout(location=12) noperspective out vec2 v_snap;
 #ifdef NVXX_W_PLANE
 // The vertex's place on the screen (NDC) times w, and w, for the fragment stage's w-buffer depth (nvxx.frag pixel_w).
 layout(location=11) out vec3 v_plane;
@@ -60,6 +63,7 @@ layout(set=1,binding=12) readonly buffer Indices { uint indices[]; };
 #endif
 
 void main() {
+    v_snap = vec2(0.0);
     const bool widened = (pc.flags & 64u) != 0u;
     const uint corner = uint(gl_VertexIndex) % 6u;
     const uvec2 segment = widened ? segments[uint(gl_VertexIndex) / 6u] : uvec2(0u);
@@ -114,7 +118,9 @@ void main() {
             v_line = 0.0;
         }
     } else if ((pc.flags & 32u) != 0u) {
+        const vec2 before = xy;
         xy = mix(xy, vec2(0.0), equal(xy, vec2(0.5)));
+        v_snap = xy - before;
     }
     if (!widened) v_line = 0.0;
     vec2 ndc = vec2(2.0 * xy.x / pc.surface_size.x - 1.0,
