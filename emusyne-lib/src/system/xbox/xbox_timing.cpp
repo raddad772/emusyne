@@ -15,6 +15,7 @@ core::device_dues core::find_device_dues() const {
     if (smbus.smc.boot == SMC::core::boot_state::challenge) due.first = std::min(due.first, static_cast<u64>(smbus.smc.challenge_due));
     for (const u64 device_due : {due.rtc, due.pit, due.acpi, gpu_deadline(), apu_deadline(), aci_deadline(), usb_deadline()})
         due.first = std::min(due.first, device_due);
+    if (frame_end_armed && !frame_ended) due.first = std::min(due.first, frame_event_at);
     return due;
 }
 
@@ -105,7 +106,12 @@ void core::advance_devices_to(u64 now, const device_dues &due) {
         advance_smc(due);
     }
     advance_smc(now);
-    failed();
+    if (failed()) return;
+    // The frame's end comes after the devices' events of its time (the vblank among them).
+    if (frame_end_armed && !frame_ended && now >= frame_event_at) {
+        frame_ended = true;
+        frame_event_at += loop_steps.next();
+    }
 }
 
 void core::hold_ide_for_cpu() {

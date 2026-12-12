@@ -438,6 +438,8 @@ struct core final : jsm_system {
         return true;
     }
     u64 frame_event_at{};
+    // The end of a dynamic frame as a device event at frame_event_at: armed for a frame's run, it ends the run.
+    bool frame_end_armed{}, frame_ended{};
     // A frame is one field of the TV encoder's mode: 50 Hz for 625-line PAL, and for every other mode NTSC's field
     // rate, 60000/1001 Hz (the rate the encoder's 525-line modes imply; not measured on a console). The encoder's
     // lines-a-field registers (84h, 86h bit 7) say which (encoder_written).
