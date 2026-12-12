@@ -147,7 +147,11 @@ uint key_modes(){return SPECIALIZED==1u?SPEC_KEY_MODES:sw(112u+(17));}
 // chosen here, as the card does, and sampled at its centre, where no sampler meets an edge.
 #define snapped() ((SPEC_ALPHA_TEST&0x1000u)!=0u)
 #define nearest_stage(ti) (snapped()&&((ti).z&0x1000000u)!=0u)
-vec2 nearest_texel(vec2 t){return floor(round(t*256.0)/256.0)+0.5;}
+// A coordinate on a texel's edge picks the texel above the edge (the console's probe); a float interpolation lands a
+// hair either side of it, so one within 1/8192 texel under the edge counts as on it. No wider: a title that sets its
+// coordinates just under an edge means the texel below (Knights of the Old Republic's text, a 1/8 of the card's
+// 1/256 step under).
+vec2 nearest_texel(vec2 t){return floor(t+1.0/8192.0)+0.5;}
 vec4 ptex(uint s) {
     if(s==0u)return v_tex0;if(s==1u)return v_tex1;
     if(s==2u)return v_tex2;
