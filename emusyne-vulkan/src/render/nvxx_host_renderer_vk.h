@@ -119,7 +119,9 @@ struct NVxx_host_renderer {
 
 private:
     bool present(NVxx::core &gpu, u32 offset, u32 pitch, u32 width, u32 height, u32 *out, u32 out_stride);
-    service_request card, settling;
+    service_request card, settling, settling_job;
+    // The pull job's thread asks beside the CPU's (a settle beside a display taken): each has its own request.
+    service_request &request_slot() { return NVxx::core::on_pull_job ? settling_job : settling; }
     void (*service)(void *request){};
     vk_context *vk{};
     std::string shader_pack; // the machine's (NVxx::core::host_interface::shader_pack_folder), as it attached

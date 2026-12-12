@@ -6,6 +6,7 @@
 #include "helpers/render_census.h"
 #include <algorithm>
 #include <chrono>
+#include <thread>
 #include <cstdio>
 #include <cstdlib>
 #include "helpers/test_env.h"
@@ -15,14 +16,10 @@
 
 namespace XBOX {
 // The pull job: on the dynamic clock, uncapped, the GPU's command pull runs on its own host thread while the CPU
-// runs beside it (every PUT kick; mode 1, for tests, takes only a flip's pull). On by default on x86 hosts; on ARM
-// the resident runtime cannot run it beside the CPU (under EL1 its thread dies in the host-service call).
-// XBOX_PULL_JOB=0, 1 or 2 overrides it for tests.
-#if defined(__x86_64__) || defined(_M_X64)
+// runs beside it (every PUT kick; mode 1, for tests, takes only a flip's pull). On by default on every host: under
+// EL1 the job's thread, outside the VM, runs the renderer's host services itself. XBOX_PULL_JOB=0, 1 or 2 overrides
+// it for tests.
 constexpr u32 default_pull_job = 2;
-#else
-constexpr u32 default_pull_job = 0;
-#endif
 
 void core::start_pull_job() {
     const char *v = test_env("XBOX_PULL_JOB");
@@ -43,7 +40,10 @@ void core::start_pull_job() {
     if (const char *ran = test_env("XBOX_PULL_JOB_REST_RAN")) pull_job.rest_ran = static_cast<u32>(std::strtoul(ran, nullptr, 10));
     pull_job.quit.store(false, std::memory_order_relaxed);
     pull_job.state.store(0, std::memory_order_relaxed);
+    pull_job.ready.store(false, std::memory_order_relaxed);
     pull_job.worker = std::thread([this] { pull_job_main(); });
+    // Like the APU's thread, the job's makes its memory the VM's (under EL1) before the CPU runs on beside it.
+    while (!pull_job.ready.load(std::memory_order_acquire)) std::this_thread::yield();
     if (console_diagnostics)
         std::fprintf(stderr, "[pull-job] the GPU's pull runs off the CPU's thread (%s)\n", mode == 1 ? "a flip's pull" : "every PUT");
 }
@@ -100,6 +100,8 @@ void core::stop_pull_job() {
 
 void core::pull_job_main() {
     NVxx::core::on_pull_job = true;
+    if (apu_host.thread.setup) apu_host.thread.setup(); // the host's thread setup: under EL1, its heap registered
+    pull_job.ready.store(true, std::memory_order_release);
 #if defined(__linux__)
     pthread_setname_np(pthread_self(), "pull-job");
 #endif

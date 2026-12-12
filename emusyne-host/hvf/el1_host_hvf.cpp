@@ -426,6 +426,14 @@ bool set_host_service(host_service service, host_service_handler handler) {
 }
 
 int call_host_service(host_service service, void *request) {
+    // A host thread outside the VM (the Xbox pull job's) is already on the host: it runs the handler itself, where
+    // HVC would be an undefined instruction at EL0.
+    if (!this_vcpu) {
+        const auto index = static_cast<size_t>(service);
+        if (index >= host_services.size() || !host_services[index].invoke) return -1;
+        ++host_service_calls;
+        return host_services[index].invoke(host_services[index].opaque, request);
+    }
     register uint64_t operation asm("x0") = static_cast<uint64_t>(service);
     register void *payload asm("x1") = request;
     asm volatile("hvc #6" : "+r"(operation), "+r"(payload)::"cc", "memory");

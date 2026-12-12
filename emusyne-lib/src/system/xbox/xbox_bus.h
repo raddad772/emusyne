@@ -596,6 +596,7 @@ struct core final : jsm_system {
         std::atomic<u32> state{};
         std::atomic<bool> quit{};
         std::atomic<bool> asleep{};
+        std::atomic<bool> ready{}; // the job's thread has set itself up (the host's thread setup) and runs
         std::thread worker;
         std::mutex lock;
         std::condition_variable wake;

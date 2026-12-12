@@ -72,8 +72,8 @@ void NVxx_host_renderer::attach(NVxx::core &gpu, void (*call_service)(void *requ
             self.settle(*r->gpu, begin, end);
             return;
         }
-        self.settling = {&self, r->gpu, service_request::kind::settle, begin, end};
-        self.service(&self.settling);
+        self.request_slot() = {&self, r->gpu, service_request::kind::settle, begin, end};
+        self.service(&self.request_slot());
         self.after_service(*r->gpu);
     };
     gpu.host.renderer.discard = [](void *context, u32 begin, u32 end) {
@@ -85,8 +85,8 @@ void NVxx_host_renderer::attach(NVxx::core &gpu, void (*call_service)(void *requ
             self.discard(*r->gpu, begin, end);
             return;
         }
-        self.settling = {&self, r->gpu, service_request::kind::discard, begin, end};
-        self.service(&self.settling);
+        self.request_slot() = {&self, r->gpu, service_request::kind::discard, begin, end};
+        self.service(&self.request_slot());
         self.after_service(*r->gpu);
     };
     gpu.host.renderer.display = [](void *context, const NVxx::scanout_geometry &scanned) {
@@ -96,11 +96,11 @@ void NVxx_host_renderer::attach(NVxx::core &gpu, void (*call_service)(void *requ
             write_log_session session(true);
             return self.display(*r->gpu, scanned);
         }
-        self.settling = {&self, r->gpu, service_request::kind::display};
-        self.settling.geometry = scanned;
-        self.service(&self.settling);
+        self.request_slot() = {&self, r->gpu, service_request::kind::display};
+        self.request_slot().geometry = scanned;
+        self.service(&self.request_slot());
         self.after_service(*r->gpu);
-        return self.settling.result;
+        return self.request_slot().result;
     };
     gpu.host.renderer.store_drawn = [](void *context) {
         auto *r = static_cast<service_request *>(context);
@@ -113,8 +113,8 @@ void NVxx_host_renderer::attach(NVxx::core &gpu, void (*call_service)(void *requ
             self.store_drawn(*r->gpu);
             return;
         }
-        self.settling = {&self, r->gpu, service_request::kind::store_drawn};
-        self.service(&self.settling);
+        self.request_slot() = {&self, r->gpu, service_request::kind::store_drawn};
+        self.service(&self.request_slot());
         self.after_service(*r->gpu);
     };
     gpu.host.renderer.wait_drawn = [](void *context, u64 job) {
@@ -125,9 +125,9 @@ void NVxx_host_renderer::attach(NVxx::core &gpu, void (*call_service)(void *requ
             self.worker.wait_for(job);
             return;
         }
-        self.settling = {&self, r->gpu, service_request::kind::wait_drawn};
-        self.settling.job = job;
-        self.service(&self.settling);
+        self.request_slot() = {&self, r->gpu, service_request::kind::wait_drawn};
+        self.request_slot().job = job;
+        self.service(&self.request_slot());
     };
     gpu.host.renderer.blit_source = [](void *context, u32 offset, u32 pitch, u32 bytes, u32 width, u32 height,
                                        u32 &format) {
@@ -139,13 +139,13 @@ void NVxx_host_renderer::attach(NVxx::core &gpu, void (*call_service)(void *requ
         auto *r = static_cast<service_request *>(context);
         NVxx_host_renderer &self = *r->self;
         if (!self.service) return self.take_display(out, out_stride, width, height);
-        self.settling = {&self, r->gpu, service_request::kind::take_display};
-        self.settling.out = out;
-        self.settling.out_stride = out_stride;
-        self.settling.width = width;
-        self.settling.height = height;
-        self.service(&self.settling);
-        return self.settling.result;
+        self.request_slot() = {&self, r->gpu, service_request::kind::take_display};
+        self.request_slot().out = out;
+        self.request_slot().out_stride = out_stride;
+        self.request_slot().width = width;
+        self.request_slot().height = height;
+        self.service(&self.request_slot());
+        return self.request_slot().result;
     };
     gpu.host.renderer.show_frame = [](void *context, const NVxx::scanout_geometry &scanned, bool exact, u32 *out,
                                       u32 out_stride, u32 width, u32 height) {
@@ -155,16 +155,16 @@ void NVxx_host_renderer::attach(NVxx::core &gpu, void (*call_service)(void *requ
             write_log_session session(true);
             return self.show_frame(*r->gpu, scanned, exact, out, out_stride, width, height);
         }
-        self.settling = {&self, r->gpu, service_request::kind::show_frame};
-        self.settling.geometry = scanned;
-        self.settling.exact = exact;
-        self.settling.out = out;
-        self.settling.out_stride = out_stride;
-        self.settling.width = width;
-        self.settling.height = height;
-        self.service(&self.settling);
+        self.request_slot() = {&self, r->gpu, service_request::kind::show_frame};
+        self.request_slot().geometry = scanned;
+        self.request_slot().exact = exact;
+        self.request_slot().out = out;
+        self.request_slot().out_stride = out_stride;
+        self.request_slot().width = width;
+        self.request_slot().height = height;
+        self.service(&self.request_slot());
         self.after_service(*r->gpu);
-        return self.settling.result;
+        return self.request_slot().result;
     };
     gpu.host.renderer.present = [](void *request, u32 offset, u32 pitch, u32 width, u32 height, u32 *out,
                                    u32 out_stride) {
