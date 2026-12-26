@@ -657,9 +657,13 @@ bool prepare(const voice_job &job, voice_frame &out, void *context, sample_reade
        (fmt & 0x04200000)) return false;
     out.channels = channels;
     const bool looping = (fmt & 0x02000000) != 0;
-    const u32 base = record[0x20 / 4] & 0xffffff, end = record[0x5c / 4] & 0xffffff, loop = record[0x24 / 4] & 0xffffff;
+    const u32 base = record[0x20 / 4] & 0xffffff, end = record[0x5c / 4] & 0xffffff;
+    u32 loop = record[0x24 / 4] & 0xffffff;
     const u32 cursor = record[0x58 / 4] & 0xffffff;
-    if (loop > end) return false;
+    if (loop > end) {
+        if (looping) report_unmodelled("Xbox APU", "a looping voice whose loop offset is past its end (restarted from 0)");
+        loop = 0;
+    }
     // An amplitude envelope that has finished its release turns the voice off, as does a one-shot
     // cursor already past its buffer (its end moved below it). So does an empty one-shot sound: Xbox
     // DirectSound writes its last sample, its length less one, as FFFFFFh. Nickelodeon Party Blast blanks
