@@ -224,6 +224,8 @@ private:
         bool depth{};
         // A colour target's format (RB_COLOR_INFO bits 16-19; 0 for depth).
         u32 format{};
+        // A 7e3 target: where draws since the last floor_target may have left less than 0 (empty: nowhere).
+        i32 below_x0{}, below_y0{}, below_x1{}, below_y1{};
         bool drawn{}; // a depth target: a draw that was no clear (render_command::flat) has used it
         // A depth target's format as its last draw had it (RB_DEPTH_INFO bit 16: 1 the 20e4 float).
         u32 depth_format{};
@@ -2197,6 +2199,13 @@ private:
     bool copies_made_ahead{};
     // A render pass of one colour target alone (an EDRAM copy into it).
     VkRenderPass colour_pass(VkFormat format, u32 msaa);
+    // What a 7e3 target holds after blending is at least 0 on the chip, on the host's half floats not: before it is read or carried
+    // elsewhere, one triangle of 0 over the part that may hold less (target::below_x0), blended by MAX. Its alpha stays.
+    void floor_target(VkCommandBuffer cb, target &t);
+    VkPipeline floor_pipeline(u32 msaa);
+    std::array<VkPipeline, 3> floor_pipelines{};
+    std::array<VkShaderModule, 2> floor_modules{};
+    u64 floored{};
     // A depth target's stencil, for sampling.
     VkImageView stencil_view(const target &t);
     // The batch being recorded's descriptor pool and resources (edram_sync's draws).

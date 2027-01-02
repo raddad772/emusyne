@@ -164,6 +164,7 @@ xenos_renderer::target *xenos_renderer::target_for(bool depth, u32 base, u32 pit
         VkImageCopy region{};
         region.srcSubresource = region.dstSubresource = {aspect, 0, 0, 1};
         region.extent = {old.width, old.height, 1};
+        made.below_x0 = old.below_x0, made.below_y0 = old.below_y0, made.below_x1 = old.below_x1, made.below_y1 = old.below_y1;
         vkCmdCopyImage(cb, old.img.handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, made.img.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                        1, &region);
     } else {
