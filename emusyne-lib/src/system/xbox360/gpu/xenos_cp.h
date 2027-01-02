@@ -476,6 +476,8 @@ private:
         u64 job{};
         u32 at{}, word{};
         u64 deadline{~0ull}; // a fence's (event_writes): the GPU clock by which it is written whether its job is done or not
+        u64 answers{};       // the answers asked for before it (answers_asked)
+        u64 number{};        // the CP's own (late_writes): its place among all said (writes_said)
     };
     std::deque<late_write> late_writes;
     // `all`: every one (the renderer settled), else those whose jobs are done.
@@ -498,12 +500,27 @@ private:
     static constexpr u64 FENCE_MOST = 500'000'000; // 1 s of 500 MHz
     std::deque<late_write> event_writes;
     bool event_write(u32 address, u32 value, char *why, size_t why_size);
+    // Read ahead. After an INTERRUPT the ring waits for the callback's answer (the message's word cleared), which cannot come before the
+    // work the INTERRUPT waits for is done. The chip stands there too, but it reads the next commands for nothing, and here they are a
+    // third of a picture's time: read on meanwhile, past that one wait, while all the CP says after it waits for the answer as well
+    // (late_write's and late_interrupt's `answers`). XBOX360_READ_AHEAD=0 (a test's): held there.
+    struct answer {
+        u32 at{}, info{}, ref{}, mask{};   // the wait: its word, function and endian, reference and mask
+        u64 writes{}, interrupts{};        // the last said before it: looked for once none so old is still to be said
+    };
+    static constexpr size_t ANSWERS_AHEAD = 4;
+    std::deque<answer> answers;
+    u64 answers_asked{}, answers_in{}, writes_said{}, interrupts_said{};
+    bool just_interrupted{}; // nothing but waits since the last INTERRUPT
+    u32 packets_read{};
+    [[nodiscard]] static bool wait_passes(u32 info, u32 value, u32 ref);
+    void take_answers();
     // A batch that a fence waits for handed over where the renderer has nothing else to do (at the ring's end, and looking again).
     void hand_events();
     // The newest word still to be written at `at` (no renderer's own among them): a memory poll's. `job`: what it waits for.
     [[nodiscard]] const late_write *still_to_write(u32 at) const;
     std::atomic<bool> tells_owed{false};
-    void note_tells() { tells_owed.store(!late_interrupts.empty() || !late_writes.empty() || !event_writes.empty(), std::memory_order_release); }
+    void note_tells() { tells_owed.store(!late_interrupts.empty() || !late_writes.empty() || !event_writes.empty() || !answers.empty(), std::memory_order_release); }
     // The batch being recorded holds a command that writes RAM (as ram_job's).
     [[nodiscard]] bool batch_writes_ram() const;
     // The newest job handed to the renderer, of any kind. (XBOX360_EAGER_IDLE and _FLUSH, handing a
@@ -544,6 +561,7 @@ private:
         // For print_interrupt_waits: what it waits for, and when (the host counter).
         u8 kind{};
         u64 pushed{};
+        u64 answers{}, number{}; // asked for before it; its place among all said (interrupts_said)
     };
     std::deque<late_interrupt> late_interrupts;
     // The pictures of a game that never flips, each a resolve into the buffer on screen (Hydro Thunder Hurricane, Just Cause 2): the
