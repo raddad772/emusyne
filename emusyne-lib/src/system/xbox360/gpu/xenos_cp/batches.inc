@@ -19,8 +19,16 @@ bool core::batch_full() const {
     }();
     const size_t n = commands.size();
     if (commands.queries.size() >= 4 * most) return true;
+    // Where the CPUs are told of the work once it is done (chip_waits), a renderer with nothing to do is time they wait: it gets its
+    // work in smaller pieces then. XBOX360_BATCH_LEAST=n (a test's): of n commands.
+    static const size_t least = test_env("XBOX360_BATCH_LEAST") ? std::clamp<size_t>(std::strtoul(test_env("XBOX360_BATCH_LEAST"), nullptr, 0), 1, 256) : size_t{64};
+    if (n < 256 && n >= least && !(n % least) && chip_waits() && !renderer_busy()) return true;
     if (n < 256 || (n < most && n % 256)) return false;
     return n >= most || !renderer_behind();
+}
+
+bool core::renderer_busy() const {
+    return renderer.finished && handed_job && !renderer.finished(renderer.context, handed_job);
 }
 
 bool core::renderer_behind() const {
@@ -151,7 +159,7 @@ bool core::flush_batch(u32 why) {
     }
     u64 f0, f1;
     f0 = emu_rdtsc();
-    const bool writes_ram = batch_writes_ram();
+    const bool writes_ram = batch_writes_ram(), resolves = batch_resolves;
     u8 sync_kind = 0;
     for (auto c = commands.rbegin(); c != commands.rend() && !sync_kind; ++c)
         sync_kind = c->what == render_command::kind::resolve && !c->keep ? 1 : c->what == render_command::kind::memory_export && !c->keep ? 2 : 0;
@@ -177,6 +185,9 @@ bool core::flush_batch(u32 why) {
         for (auto w = zpd_waiting.rbegin(); w != zpd_waiting.rend() && !w->job; ++w) w->job = pending_job;
     zpd_unhanded = false;
     for (auto w = late_writes.rbegin(); w != late_writes.rend() && !w->job; ++w) w->job = pending_job;
+    for (auto w = event_writes.rbegin(); w != event_writes.rend() && !w->job; ++w) w->job = pending_job;
+    if (resolves) resolve_job = pending_job;
+    if (std::exchange(waited_batch, false)) waited_job = pending_job;
     resolves_held = 0;
     return true;
 }

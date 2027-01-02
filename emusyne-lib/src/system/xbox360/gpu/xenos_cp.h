@@ -230,6 +230,8 @@ struct core {
     // and the scratch registers read, CP_CPU_INT_ACK written. True where `index` is one (taken).
     bool lock_free(u32 index, bool writing, u32 &value);
     [[nodiscard]] bool held() const { return waiting; }
+    // Held, or with something to tell the CPUs once the renderer is there (owes): looked at again soon.
+    [[nodiscard]] bool looks_again() const { return waiting || tells_owed.load(std::memory_order_acquire); }
     // Where a held ring stands: another place, another wait.
     [[nodiscard]] u64 held_at() const { return u64{rptr} << 32 | (held_depth ? held_ibs[0].at + 1 : 0); }
     [[nodiscard]] bool idle() const { return (rptr == wptr && !held_depth && !run_owed && !posted.load(std::memory_order_acquire)) || halted(); }
@@ -382,6 +384,7 @@ public:
     [[nodiscard]] bool batch_full() const;
     // The last batch handed over is not recorded yet, or the GPU is two behind.
     [[nodiscard]] bool renderer_behind() const;
+    [[nodiscard]] bool renderer_busy() const; // with anything handed over
     [[nodiscard]] bool fence_can_wait() const;
     // Pending kept entries whose every page a newer resolve or the CPU has taken over, merged into one for their region
     // (hollow); a region with no page kept let go.
@@ -472,10 +475,35 @@ private:
     struct late_write {
         u64 job{};
         u32 at{}, word{};
+        u64 deadline{~0ull}; // a fence's (event_writes): the GPU clock by which it is written whether its job is done or not
     };
     std::deque<late_write> late_writes;
     // `all`: every one (the renderer settled), else those whose jobs are done.
     void apply_late_writes(bool all);
+    // The chip's own waits. A game has its CP wait for the GPU before it tells the CPUs of it: for the caches to be written out after
+    // a resolve (COHER_STATUS_HOST), for the pipe (WAIT_FOR_IDLE), for a fence of its own (a WAIT_REG_MEM on it). The ring is read on
+    // past them here, so the renderer has the next work early, but what the CP says after one (a write, an INTERRUPT) waits for the
+    // work that wait was for, as it does on the chip: a picture is done for the game when it is done, whatever host's GPU draws it (the
+    // original Xbox's honest fences). What comes with no wait before it comes at once, as there: Far Cry 3 calls back ~35 times a
+    // picture between its draws. With the option "GPU timing" on Your GPU; else all comes at once.
+    u64 resolve_job{}, waited_job{}; // the newest job with a resolve; the newest the CP has waited for
+    bool waited_batch{};             // it waited for what is in the batch being recorded
+    bool chip_waiting{};
+    void take_chip_waits();
+    [[nodiscard]] bool chip_waits() const;
+    void chip_waited(bool everything); // (else the resolves before it)
+    // Fences (EVENT_WRITE_SHD): written from the pipe's end, once all before them is drawn, beside the CP's own writes, which do not
+    // wait for them. Each as a late_write is; job 0: the batch being recorded. After FENCE_MOST they come all the same: a game
+    // takes a GPU that gets no further for ~5 s for hung, and a renderer may compile that long.
+    static constexpr u64 FENCE_MOST = 500'000'000; // 1 s of 500 MHz
+    std::deque<late_write> event_writes;
+    bool event_write(u32 address, u32 value, char *why, size_t why_size);
+    // A batch that a fence waits for handed over where the renderer has nothing else to do (at the ring's end, and looking again).
+    void hand_events();
+    // The newest word still to be written at `at` (no renderer's own among them): a memory poll's. `job`: what it waits for.
+    [[nodiscard]] const late_write *still_to_write(u32 at) const;
+    std::atomic<bool> tells_owed{false};
+    void note_tells() { tells_owed.store(!late_interrupts.empty() || !late_writes.empty() || !event_writes.empty(), std::memory_order_release); }
     // The batch being recorded holds a command that writes RAM (as ram_job's).
     [[nodiscard]] bool batch_writes_ram() const;
     // The newest job handed to the renderer, of any kind. (XBOX360_EAGER_IDLE and _FLUSH, handing a
@@ -486,6 +514,8 @@ private:
     static constexpr u64 BACKLOG_JOBS = 32;
 public:
     std::atomic<u64> backlog_holds{0};
+    // The option "GPU timing", Your GPU: the chip's own waits (chip_waits). XBOX360_CHIP_WAITS=0 or 1 (a test's) sets it whatever it says.
+    std::atomic<bool> chip_waits_on{false};
 private:
     bool jobs_unsettled{};
     // Waits for every job handed over (their stores in RAM): false with `why` where one failed.

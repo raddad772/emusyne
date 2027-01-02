@@ -1047,6 +1047,12 @@ void core::option_changed(const char *key, i32 value) {
         apply_refresh();
         return;
     }
+    if (!std::strcmp(key, "xbox360_gpu_timing")) {
+        if (value < 0 || value > 2) return;
+        gpu_timing_option = value;
+        apply_gpu_timing();
+        return;
+    }
     if (!std::strcmp(key, "xbox360_drive_timing")) {
         if (value >= 0 && value <= 2) drive_timing_option = value;
         apply_drive_timing();
@@ -1092,6 +1098,17 @@ void core::apply_poll_park() {
         PPC::store_wake_ctx = nullptr;
     }
     if (was != poll_park && frames) std::fprintf(stderr, "[xbox360] poll park %s\n", poll_park ? "on" : "off");
+}
+
+void core::apply_gpu_timing() {
+    const i32 game = gpu_timing_game.load(std::memory_order_relaxed);
+    if (const bool waits = (game ? game : gpu_timing_option.load(std::memory_order_relaxed)) == 2; xenos_gpu.cp.chip_waits_on.exchange(waits, std::memory_order_acq_rel) != waits)
+        std::fprintf(stderr, "[xbox360] GPU timing: %s%s (frame %llu)\n", waits ? "this computer's" : "simulated, instant", game ? " (this game's setting)" : "",
+                     static_cast<unsigned long long>(frames));
+}
+
+void core::set_gpu_timing_game(i32 value) {
+    if (gpu_timing_game.exchange(value, std::memory_order_relaxed) != value) apply_gpu_timing();
 }
 
 void core::apply_drive_timing() {

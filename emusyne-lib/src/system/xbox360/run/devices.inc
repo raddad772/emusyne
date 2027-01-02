@@ -68,7 +68,7 @@ int core::device_loop() {
             }
             if (!failed && !device_turn(DEVICE)) failed = true;
             free_where[DEVICE].store(3, std::memory_order_relaxed);
-            if (!failed && xenos_gpu.cp.held()) until = until ? std::min(until, device_poll_at) : device_poll_at;
+            if (!failed && xenos_gpu.cp.looks_again()) until = until ? std::min(until, device_poll_at) : device_poll_at;
             // A turn the GPU's lock put off (device_turn): tried again in 0.1 ms (or a poll's time, if longer).
             if (device_retry_soon) {
                 device_retry_soon = false;
@@ -119,7 +119,7 @@ int core::gpu_loop() {
             if (jitter_permille) jitter(GPUT);
             if (!failed && !device_turn(GPUT)) failed = true;
             free_where[GPUT].store(3, std::memory_order_relaxed);
-            if (!failed && xenos_gpu.cp.held()) until = device_poll_at;
+            if (!failed && xenos_gpu.cp.looks_again()) until = device_poll_at;
             if (device_retry_soon) {
                 device_retry_soon = false;
                 const u64 soon = host_clock.counter() + std::max<u64>(device_poll_ticks, host_clock.counter_hz / 10000);
@@ -334,7 +334,7 @@ bool core::device_turn(u32 me) {
     const u64 now = std::atomic_ref<u64>(machine_cycles).load(std::memory_order_acquire);
     const bool tick = gpu_tick_owed.exchange(false, std::memory_order_acq_rel);
     const bool display = !gpu_thread && now >= xenos_gpu.display_due;
-    const bool poll = xenos_gpu.cp.held() && host_clock.counter() >= device_poll_at;
+    const bool poll = xenos_gpu.cp.looks_again() && host_clock.counter() >= device_poll_at;
     if (!tick && !display && !poll && !xenos_gpu.cp.has_posted()) return true;
     char why[200];
     bool ok = true;
@@ -403,14 +403,14 @@ bool core::device_turn(u32 me) {
             run_end = host_clock.counter();
             tried = true;
         }
-        if (ok && poll && !tried && xenos_gpu.cp.held()) {
+        if (ok && poll && !tried && xenos_gpu.cp.looks_again()) {
             free_where[me].store(14, std::memory_order_relaxed);
             device_polls.fetch_add(1, std::memory_order_relaxed);
             ok = xenos_gpu.poll(now, why, sizeof why);
         }
         // A held ring's next look: after an eighth of the time it has been held, 20 us (device_poll_ticks) to 100. (Every 20 us, Far
         // Cry 3's went to sleep and woke some 11000 times a second.)
-        if (xenos_gpu.cp.held()) {
+        if (xenos_gpu.cp.looks_again()) {
             const u64 at = host_clock.counter(), place = xenos_gpu.cp.held_at();
             if (place != device_held_at || !device_held_since) device_held_at = place, device_held_since = at;
             device_poll_at = at + std::clamp((at - device_held_since) / 8, device_poll_ticks, device_poll_ticks * 5);

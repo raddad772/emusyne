@@ -5933,7 +5933,7 @@ void console_ui::render_menu(imgui_emusyne_app &app, ImDrawList *dl, float s, co
     }
 
     // header: a section's title (empty: a divider), which the focus passes over.
-    enum menu_action { resume, save_state, load_state, view_slots, header, quick_option, present_option, rumble, fullscreen, full_gui, keep_running, game_scale, frame_limit, picture_shape, tiny_targets, render_scale, scaling, stats, stats_numbers, stats_graph, stats_average, hard_disk, music_folder, audio, controllers, settings, save_report, patches, game_select, quit };
+    enum menu_action { resume, save_state, load_state, view_slots, header, quick_option, present_option, rumble, fullscreen, full_gui, keep_running, game_scale, frame_limit, gpu_timing, picture_shape, tiny_targets, render_scale, scaling, stats, stats_numbers, stats_graph, stats_average, hard_disk, music_folder, audio, controllers, settings, save_report, patches, game_select, quit };
     const std::string game_id = app.fsys ? app.fsys->game_settings_id() : std::string();
     // The render scale, this game's own (Default: every game's) or every game's: Auto (Performance, Quality), or a
     // fixed multiple of the resolution, here up to 4x (xbox_catalog.cpp's values; 99 Auto (Quality), 109 1.5x and
@@ -6044,11 +6044,11 @@ void console_ui::render_menu(imgui_emusyne_app &app, ImDrawList *dl, float s, co
         items.push_back({tiny_targets, "Tiny blur targets"});
         items.push_back({patches, "Patches…"});
     }
-    // A 360 game's, where a limit holds it, or was chosen for it.
-    if (app.which == jsm::systems::XBOX360 && !game_id.empty() &&
-        (x360_game_never_flips(app.fsys) || xbox_frame_limit_setting(app.settings, app.which, game_id))) {
+    // A 360 game's; the limit where one holds it, or was chosen for it.
+    if (app.which == jsm::systems::XBOX360 && !game_id.empty()) {
         items.push_back({header, "This game"});
-        items.push_back({frame_limit, "Frame limit"});
+        if (x360_game_never_flips(app.fsys) || xbox_frame_limit_setting(app.settings, app.which, game_id)) items.push_back({frame_limit, "Frame limit"});
+        items.push_back({gpu_timing, "GPU timing"});
     }
     if (xbox) {
         items.push_back({header, "All games"});
@@ -6083,6 +6083,7 @@ void console_ui::render_menu(imgui_emusyne_app &app, ImDrawList *dl, float s, co
         else if (action == game_scale || action == render_scale) step_scale(action == game_scale, step);
         else if (action == scaling) set_xbox_scaling_setting(app.settings, (xbox_scaling_setting(app.settings) + 3 + step) % 3);
         else if (action == frame_limit) set_xbox_frame_limit_setting(app.settings, app.which, game_id, (xbox_frame_limit_setting(app.settings, app.which, game_id) + 4 + step) % 4);
+        else if (action == gpu_timing) set_x360_gpu_timing_setting(app.settings, game_id, (x360_gpu_timing_setting(app.settings, game_id) + 3 + step) % 3);
         else if (action == picture_shape) set_xbox_picture_shape_setting(app.settings, game_id, (xbox_picture_shape_setting(app.settings, game_id) + 3 + step) % 3);
         else if (action == tiny_targets) {
             // Global first, then the choices from Off on.
@@ -6159,6 +6160,10 @@ void console_ui::render_menu(imgui_emusyne_app &app, ImDrawList *dl, float s, co
             value = xbox_frame_limit_name(xbox_frame_limit_setting(app.settings, app.which, game_id),
                                           app.fsys && app.fsys->output.display ? app.fsys->output.display->fps : 0.0,
                                           xbox_title_pictures_a_vblank(app.fsys));
+        else if (action == gpu_timing) {
+            static constexpr const char *names[]{"Every game's", "Simulated (instant)", "Your GPU"};
+            value = names[x360_gpu_timing_setting(app.settings, game_id)];
+        }
         else if (action == picture_shape) value = xbox_picture_shape_name(xbox_picture_shape_setting(app.settings, game_id));
         else if (action == tiny_targets) value = xbox_tiny_targets_name(app.settings, xbox_tiny_targets_setting(app.settings, game_id));
         else if (action == game_scale) value = xbox_render_scale_name(app.settings, game_id, xbox_render_scale_setting(app.settings, game_id));
@@ -6214,7 +6219,7 @@ void console_ui::render_menu(imgui_emusyne_app &app, ImDrawList *dl, float s, co
         break;
     case stats: case stats_numbers: case stats_graph: case stats_average: step_item(item, 1); break;
     case game_scale: case render_scale: step_scale(action == game_scale, 1); break;
-    case frame_limit: case picture_shape: case tiny_targets: step_item(item, 1); break;
+    case frame_limit: case gpu_timing: case picture_shape: case tiny_targets: step_item(item, 1); break;
     case scaling: set_xbox_scaling_setting(app.settings, (xbox_scaling_setting(app.settings) + 1) % 3); break;
     case quick_option: case present_option: case rumble: case fullscreen: case keep_running: step_item(item, 1); break;
     case full_gui: active ? full_gui_on(app) : set_full_gui(app, false); break;

@@ -35,6 +35,7 @@ bool core::type3(stream &s, u32 header, bool &held, char *why, size_t why_size) 
         case INVALIDATE_STATE:
             if (opcode != NOP)
                 report_unmodelled("xenos CP", "a packet taken with no effect modelled: ME_INIT, WAIT_FOR_IDLE, CONTEXT_UPDATE or INVALIDATE_STATE (by opcode)", opcode);
+            if (opcode == WAIT_FOR_IDLE) chip_waited(true);
             pass_over(count);
             return true;
         case VIZ_QUERY: {
@@ -105,7 +106,16 @@ bool core::type3(stream &s, u32 header, bool &held, char *why, size_t why_size) 
                 // hardware the CP waits until the work before that write is done, and the ring's
                 // next commands run after it there anyway; passed now. (A value that does not pass
                 // is waited for and read, in case the CPU writes the word meanwhile.)
-                if (!every_poll && !deferred_overflow && !resolve && later != deferred_writes.end() && passes(gpu_swap(later->second, poll))) {
+                // One of the CP's own still to be written (a fence of its own, its message to a callback): passed by it, the ring's
+                // next words then wait for what it waits for; or not, and held until it is there.
+                const late_write *own = !every_poll && !resolve && !renderer_writes_later && chip_waits() ? still_to_write(at & ~3u) : nullptr;
+                if (own) {
+                    v = gpu_swap(own->word, poll);
+                    if (passes(v)) {
+                        if (own->job) waited_job = std::max(waited_job, own->job);
+                        else waited_batch = true;
+                    }
+                } else if (!every_poll && !deferred_overflow && !resolve && later != deferred_writes.end() && passes(gpu_swap(later->second, poll))) {
                     v = gpu_swap(later->second, poll);
                     ++polls_assumed;
                     static const bool count_reasons = test_env("XBOX360_WAIT_REASONS") != nullptr;
@@ -139,6 +149,7 @@ bool core::type3(stream &s, u32 header, bool &held, char *why, size_t why_size) 
             } else if (!read_register(poll, v, why, why_size)) {
                 return false;
             }
+            if (!(info & 0x10) && poll == REG::COHER_STATUS_HOST && passes(v)) chip_waited(false);
             const bool match = passes(v) && !(opcode == WAIT_REG_MEM && pictures_ahead());
             v &= mask;
             if (opcode == WAIT_REG_MEM && draw_trace && tracing.load(std::memory_order_relaxed))
@@ -380,7 +391,7 @@ bool core::type3(stream &s, u32 header, bool &held, char *why, size_t why_size) 
                 // The shaders' done event: nothing is drawn, so done at once, and its value written.
                 report_unmodelled("xenos CP", "EVENT_WRITE_SHD: the shaders done at once (nothing drawn), the value written");
             }
-            return write_register(REG::VGT_EVENT_INITIATOR, initiator & 0x3f, why, why_size) && ram_write(address, v, why, why_size) && skip_rest();
+            return write_register(REG::VGT_EVENT_INITIATOR, initiator & 0x3f, why, why_size) && event_write(address, v, why, why_size) && skip_rest();
         }
         case SET_CONSTANT:
         case LOAD_ALU_CONSTANT: {
@@ -551,11 +562,12 @@ bool core::type3(stream &s, u32 header, bool &held, char *why, size_t why_size) 
             // after occlusion queries; each waited ~10 ms for the GPU to reach them, its ring held half the time.
             static const bool queries = test_env("XBOX360_INTERRUPT_QUERIES") && test_env("XBOX360_INTERRUPT_QUERIES")[0] == '1';
             if (prompt_interrupts() && hold_us && port.gpu_clocks && renderer.finished) {
-                if (jobs_unsettled && (wait_all || (queries ? batch_writes_ram() : batch_has_sync())) && !flush_batch(6)) return false;
-                const u64 job = wait_all ? pending_job : queries ? ram_job : sync_job;
-                late_interrupts.push_back({job, mask, port.gpu_clocks(port.context) + hold_us * 500,
+                if (jobs_unsettled && (wait_all || waited_batch || (queries ? batch_writes_ram() : batch_has_sync())) && !flush_batch(6)) return false;
+                const u64 job = std::max(waited_job, wait_all ? pending_job : queries ? ram_job : sync_job);
+                late_interrupts.push_back({job, mask, port.gpu_clocks(port.context) + (chip_waits() ? PICTURES_HOLD_MOST : hold_us * 500),
                                            static_cast<u8>(renderer.finished(renderer.context, job) ? 0 : wait_all ? 4 : queries ? ram_job_kind : sync_job_kind),
                                            counter_now()});
+                note_tells();
                 return raise_late(why, why_size) && skip_rest();
             }
             if (prompt_interrupts() && late_interrupts.empty()) {
@@ -568,6 +580,7 @@ bool core::type3(stream &s, u32 header, bool &held, char *why, size_t why_size) 
             if (!settle_first && jobs_unsettled && async_resolves.load(std::memory_order_relaxed) && renderer.finished) {
                 if (!flush_batch(6)) return false;
                 late_interrupts.push_back({pending_job, mask});
+                note_tells();
                 return raise_late(why, why_size) && skip_rest();
             }
             if (!settle_pending("an interrupt", why, why_size) || !raise_late(why, why_size)) return false;

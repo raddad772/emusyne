@@ -94,6 +94,9 @@ int xbox_frame_limit_setting(AppSettings &settings, jsm::systems which, const st
 void set_xbox_frame_limit_setting(AppSettings &settings, jsm::systems which, const std::string &game_id, int value);
 // That setting's value as the menus name it, by the machine's frame rate: "60 fps" is "50 fps" in a 50 Hz mode.
 std::string xbox_frame_limit_name(int value, double machine_fps, int title_pictures);
+// A 360 game's own GPU timing: 0 every game's (xbox360_gpu_timing), 1 simulated, 2 this computer's GPU.
+int x360_gpu_timing_setting(AppSettings &settings, const std::string &game_id);
+void set_x360_gpu_timing_setting(AppSettings &settings, const std::string &game_id, int value);
 // The limit the running game has of its own, in pictures a vblank (0 none).
 int xbox_title_pictures_a_vblank(const full_system *fsys);
 // The running 360 game draws into the picture on screen and never flips: the kind a frame limit holds.

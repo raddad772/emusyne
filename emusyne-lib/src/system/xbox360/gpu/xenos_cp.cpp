@@ -90,7 +90,10 @@ void core::reset() {
     late_interrupts.clear();
     picture_jobs = {}, picture_new = false, picture_turn = pictures_hold_end = 0;
     late_writes.clear();
-    pending_job = handed_job = ram_job = data_job = sync_job = 0;
+    event_writes.clear();
+    note_tells();
+    pending_job = handed_job = ram_job = data_job = sync_job = resolve_job = waited_job = 0;
+    waited_batch = false;
     jobs_unsettled = false;
     textures = {};
     batch_resolves = false;
@@ -179,21 +182,34 @@ bool core::ram_write(u32 address, u32 value, char *why, size_t why_size, bool no
         static const bool after_all = test_env("XBOX360_FENCES_AFTER_ALL") && test_env("XBOX360_FENCES_AFTER_ALL")[0] == '1';
         if (!after_all && async_resolves.load(std::memory_order_relaxed) && renderer.finished) {
             const u32 word = gpu_swap(value, address);
-            if (batch_resolves || zpd_unhanded || batch_writes_ram()) {
+            if (chip_waits()) {
+                // The CP's own: in its order with its INTERRUPTs, which wait for the same (a callback's message is there when it is called).
+                if (waited_batch || batch_has_sync()) flush_batch(3);
+                const u64 after = std::max(waited_job, sync_job);
+                if (!late_writes.empty() || !renderer.finished(renderer.context, after)) {
+                    if (draw_trace && tracing.load(std::memory_order_relaxed))
+                        std::fprintf(stderr, "[xenos cp] memory write %08x = %08x (after the work the CP waited for)\n", address, value);
+                    late_writes.push_back({after, at, word});
+                    note_tells();
+                    return true;
+                }
+            } else if (batch_resolves || zpd_unhanded || batch_writes_ram()) {
                 if (fence_can_wait()) {
                     late_writes.push_back({0, at, word}); // (its job's number once the batch goes: flush_batch)
+                    note_tells();
                     if (deferred_writes.size() < DEFERRED_LIMIT || deferred_writes.contains(at & ~3u)) deferred_writes[at & ~3u] = word;
                     else deferred_overflow = true;
                     return true;
                 }
                 flush_batch(3);
             }
-            if (late_writes.empty() && (!data_job || renderer.finished(renderer.context, data_job))) {
+            if (chip_waits() || (late_writes.empty() && (!data_job || renderer.finished(renderer.context, data_job)))) {
                 // None pending: made now (below).
             } else {
                 if (draw_trace && tracing.load(std::memory_order_relaxed))
                     std::fprintf(stderr, "[xenos cp] memory write %08x = %08x (after the GPU's writes into RAM)\n", address, value);
                 late_writes.push_back({data_job, at, word});
+                note_tells();
                 ram_job = std::max(ram_job, data_job), ram_job_kind = data_job_kind;
                 if (deferred_writes.size() < DEFERRED_LIMIT || deferred_writes.contains(at & ~3u)) deferred_writes[at & ~3u] = word;
                 else deferred_overflow = true;
@@ -286,7 +302,7 @@ bool core::write_register(u32 index, u32 value, char *why, size_t why_size) {
         file[index] = value;
         const u32 n = index - REG::SCRATCH_REG0;
         // Written back where SCRATCH_UMSK has its bit (Xenia: big-endian, whatever SCRATCH_ADDR's low bits).
-        if (scratch_umsk & (1u << n)) return ram_write(((scratch_addr & ~3u) + 4 * n) | 2, value, why, why_size, prompt_interrupts());
+        if (scratch_umsk & (1u << n)) return ram_write(((scratch_addr & ~3u) + 4 * n) | 2, value, why, why_size, prompt_interrupts() && !chip_waits());
         return true;
     }
     switch (index) {
@@ -344,7 +360,7 @@ bool core::settle_pending(const char *reason, char *why, size_t why_size) {
     deferred_writes.clear();
     deferred_overflow = false;
     // The resolves and query writes still being recorded go first.
-    if (batch_resolves || zpd_unhanded) flush_batch(2);
+    if (batch_resolves || zpd_unhanded || (!event_writes.empty() && !event_writes.back().job)) flush_batch(2);
     if (draw_trace && tracing.load(std::memory_order_relaxed)) std::fprintf(stderr, "[xenos cp] waits for the renderer: %s\n", reason);
     jobs_unsettled = renderer_writes_later = false;
     // (Resolves kept on the GPU stay pending: their bytes go into RAM only when something else
@@ -460,7 +476,8 @@ bool core::run(char *why, size_t why_size) {
     textures.pictures_shown(flips.load(std::memory_order_acquire), front_resolves.load(std::memory_order_acquire));
 
     if (!jsm::g_ram_write_log.active()) textures.forget_reads();
-    if ((!late_interrupts.empty() || !late_writes.empty()) && !raise_late(why, why_size)) return false;
+    if ((!late_interrupts.empty() || !late_writes.empty() || !event_writes.empty()) && !raise_late(why, why_size)) return false;
+    take_chip_waits();
     if (halted()) {
         report_unmodelled("xenos CP", "the ring written while the micro-engine is halted (CP_ME_CNTL bit 28): held");
         return true;
@@ -503,6 +520,7 @@ bool core::run(char *why, size_t why_size) {
     // Query writes go to the renderer now, not with the next full batch: the CPU may be waiting
     // for them with nothing more on the ring.
     if (zpd_unhanded) flush_batch(4);
+    hand_events();
     write_back_rptr();
     return true;
 }

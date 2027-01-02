@@ -2,7 +2,7 @@ bool core::hand_over(bool settle, char *why, size_t why_size) {
     // A batch holding resolves (XBOX360_RESOLVE_BATCH) goes as flush_batch hands it: its job is
     // the one the next wait waits for.
     u64 job;
-    if (batch_resolves || zpd_unhanded) {
+    if (batch_resolves || zpd_unhanded || waited_batch || (!event_writes.empty() && !event_writes.back().job)) { // (the fences and waits for it noted)
         flush_batch(7);
         job = pending_job;
     } else {

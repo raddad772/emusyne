@@ -1288,6 +1288,11 @@ struct core final : jsm_system {
         return chosen ? static_cast<u32>(std::max(0, chosen)) : title_pictures_a_vblank.load(std::memory_order_relaxed) ? 1 : 0;
     }
     void apply_drive_timing();
+    // When a game is told its drawing is done ("GPU timing"): every game's option (0 automatic, 1 simulated, 2 this computer's GPU), and
+    // the running game's own in its place (0: none).
+    std::atomic<i32> gpu_timing_option{}, gpu_timing_game{};
+    void apply_gpu_timing();
+    void set_gpu_timing_game(i32 value);
     bool stop_reported{};
     bool io_described{};
 

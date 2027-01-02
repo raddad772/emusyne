@@ -24,31 +24,94 @@ void core::print_interrupt_waits(double seconds) {
     }
 }
 
+bool core::chip_waits() const {
+    return chip_waiting && renderer.finished && prompt_interrupts();
+}
+
+// The choice taken up, where nothing is owed the CPUs any more: what one way still has to write would land after the other's newer word
+// (a fence going back: Direct3D takes the GPU for hung).
+void core::take_chip_waits() {
+    static const i32 forced = test_env("XBOX360_CHIP_WAITS") ? test_env("XBOX360_CHIP_WAITS")[0] - '0' : -1;
+    const bool wanted = forced >= 0 ? forced == 1 : chip_waits_on.load(std::memory_order_relaxed);
+    if (wanted == chip_waiting || !late_writes.empty() || !event_writes.empty() || !late_interrupts.empty() || renderer_writes_later) return;
+    chip_waiting = wanted;
+    waited_batch = false;
+}
+
+void core::chip_waited(bool everything) {
+    if (!chip_waits()) return;
+    if (everything ? !commands.empty() : batch_resolves) waited_batch = true;
+    else waited_job = std::max(waited_job, everything ? handed_job : resolve_job);
+}
+
+bool core::event_write(u32 address, u32 value, char *why, size_t why_size) {
+    if (!chip_waits()) return ram_write(address, value, why, why_size);
+    const u64 job = commands.empty() ? handed_job : 0;
+    if (event_writes.empty() && (commands.empty() && renderer.finished(renderer.context, job))) return ram_write(address, value, why, why_size, true);
+    u32 at = 0;
+    if (!physical(address, at, why, why_size)) return false;
+    if (keep_resolves && any_page_kept(at, u64{at} + 4) && !release_kept(at & ~0xfffu, (at & ~0xfffu) + 0x1000, why, why_size, 4)) return false;
+    if (draw_trace && tracing.load(std::memory_order_relaxed)) std::fprintf(stderr, "[xenos cp] fence %08x = %08x (after all before it)\n", address, value);
+    event_writes.push_back({job, at, gpu_swap(value, address), port.gpu_clocks ? port.gpu_clocks(port.context) + FENCE_MOST : ~0ull});
+    jobs_unsettled = true;
+    note_tells();
+    return true;
+}
+
+void core::hand_events() {
+    if (!event_writes.empty() && !event_writes.back().job && !commands.empty() && !renderer_behind()) flush_batch(4);
+}
+
+const core::late_write *core::still_to_write(u32 at) const {
+    const auto in = [&](const std::deque<late_write> &q) -> const late_write * {
+        const auto w = std::find_if(q.rbegin(), q.rend(), [&](const late_write &l) { return (l.at & ~3u) == at; });
+        return w == q.rend() ? nullptr : &*w;
+    };
+    const late_write *w = in(late_writes);
+    return w ? w : in(event_writes);
+}
+
 void core::apply_late_writes(bool all) {
     bool any = false;
-    while (!late_writes.empty() && (all || (late_writes.front().job && (!renderer.finished || renderer.finished(renderer.context, late_writes.front().job))))) {
-        const late_write &w = late_writes.front();
+    const auto make = [&](const late_write &w) {
         u8 *p = port.ram + w.at;
         for (u32 i = 0; i < 4; ++i) p[i] = static_cast<u8>(w.word >> (8 * i));
-        late_writes.pop_front();
         any = true;
+    };
+    const auto due = [&](const late_write &w) {
+        return (w.job && renderer.finished && renderer.finished(renderer.context, w.job)) || (w.deadline != ~0ull && port.gpu_clocks(port.context) >= w.deadline);
+    };
+    while (!event_writes.empty() && (all || due(event_writes.front()))) {
+        make(event_writes.front());
+        event_writes.pop_front();
+    }
+    while (!late_writes.empty() && (all || (late_writes.front().job && (!renderer.finished || renderer.finished(renderer.context, late_writes.front().job))))) {
+        make(late_writes.front());
+        late_writes.pop_front();
     }
     // All of them in RAM: no word is still to come (deferred_writes), and a memory poll reads RAM. Left there, an old word
     // answered for one the CP or the CPU had written since: a WAIT_REG_MEM passed on it ran the ring ahead of the game
     // (Batman: Arkham City hung after its logos, every time), and one it did not pass waited for the whole renderer.
     if (any && late_writes.empty() && !renderer_writes_later) deferred_writes.clear(), deferred_overflow = false;
+    if (any) note_tells();
     if (any) written_counts[2].fetch_add(1, std::memory_order_relaxed);
     if (any && port.memory_written) port.memory_written(port.context);
 }
 
 bool core::raise_late(char *why, size_t why_size) {
     // The writes before them first (an INTERRUPT's callback sees them).
-    if (!late_writes.empty()) apply_late_writes(false);
+    hand_events();
+    if (!late_writes.empty() || !event_writes.empty()) apply_late_writes(false);
     while (!late_interrupts.empty() &&
            (!renderer.finished || renderer.finished(renderer.context, late_interrupts.front().job) ||
             (late_interrupts.front().deadline != ~0ull && port.gpu_clocks && port.gpu_clocks(port.context) >= late_interrupts.front().deadline))) {
         interrupt_raised = std::chrono::steady_clock::now();
         const u32 mask = late_interrupts.front().mask;
+        // Called at its hold's end: with the CP's writes before it, its message among them.
+        for (const u64 job = late_interrupts.front().job; chip_waits() && !late_writes.empty() && late_writes.front().job <= job; late_writes.pop_front()) {
+            u8 *p = port.ram + late_writes.front().at;
+            for (u32 i = 0; i < 4; ++i) p[i] = static_cast<u8>(late_writes.front().word >> (8 * i));
+        }
         // XBOX360_STORE_CHECK: the INTERRUPTs raised at their hold's end, the work before them not done.
         static const bool store_check = test_env("XBOX360_STORE_CHECK") != nullptr;
         if (store_check && renderer.finished) {
@@ -66,6 +129,7 @@ bool core::raise_late(char *why, size_t why_size) {
             if (li.pushed) interrupt_wait_ticks[k].fetch_add(counter_now() - li.pushed, std::memory_order_relaxed);
         }
         late_interrupts.pop_front();
+        note_tells();
         cpu_int_status.fetch_or(mask, std::memory_order_acq_rel);
         note_int('R', mask);
         if (!port.interrupt || !port.interrupt(port.context, mask, why, why_size)) return false;
@@ -74,7 +138,7 @@ bool core::raise_late(char *why, size_t why_size) {
 }
 
 bool core::retry(char *why, size_t why_size) {
-    if ((!late_interrupts.empty() || !late_writes.empty()) && !raise_late(why, why_size)) return false;
+    if ((!late_interrupts.empty() || !late_writes.empty() || !event_writes.empty()) && !raise_late(why, why_size)) return false;
     if (!waiting) return true;
     waiting = false;
     return run(why, why_size);

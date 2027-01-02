@@ -106,6 +106,8 @@ CT_OPTION_CHOICES(timing_choices, CT_CHOICE("fixed", "Fixed", 0), CT_CHOICE("rea
 CT_OPTION_CHOICES(drive_timing_choices,
     CT_CHOICE("instant", "Instant", 0), CT_CHOICE("fast", "Fast", 1), CT_CHOICE("realistic", "Realistic", 2));
 CT_OPTION_CHOICES(unready_choices, CT_CHOICE("drawn", "Drawn another way", 0), CT_CHOICE("left_out", "Left out until it is", 1));
+CT_OPTION_CHOICES(gpu_timing_choices, CT_CHOICE("automatic", "Automatic", 0), CT_CHOICE("instant", "Simulated (instant)", 1),
+    CT_CHOICE("host", "Your GPU", 2));
 CT_OPTION_CHOICES(poll_park_choices, CT_CHOICE("off", "Off", 0), CT_CHOICE("on", "On", 1));
 CT_OPTION_CHOICES(refresh_choices,
     CT_CHOICE("mode", "The video mode's (59.94 Hz; 50 Hz PAL)", 0), CT_CHOICE("59.94", "59.94 Hz", 1),
@@ -158,6 +160,12 @@ CT_OPTIONS(options,
                        "speed and its CPU is as fast as this computer manages. Fixed: one instruction a cycle "
                        "at 3.2 GHz, the same every run (for reproducing a problem), in slow motion. Switches "
                        "at once.")),
+    CT_CORE_OPTION_CHOICE("xbox360_gpu_timing", "GPU timing", 0, gpu_timing_choices,
+        CT_OPTION_CATEGORY("Timing"),
+        CT_OPTION_HELP("When a game is told that its picture is drawn. Your GPU: once this computer's GPU has drawn "
+                       "it, as on the console: fewer late pictures and less delay, but some games run slower. "
+                       "Simulated (instant): as soon as the drawing is handed over. Automatic: Simulated (instant). "
+                       "A game can have its own, in the menu while it runs. Switches at once.")),
     CT_CORE_OPTION_CHOICE("xbox360_refresh", "Display rate", 0, refresh_choices,
         CT_OPTION_CATEGORY("Timing"),
         CT_OPTION_HELP("How often the console's display starts a frame (its vertical blank), from Play on. "

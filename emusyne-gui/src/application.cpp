@@ -1615,6 +1615,19 @@ void set_xbox_frame_limit_setting(AppSettings &settings, jsm::systems which, con
     if (value <= 0) settings.clear_game_video_option(core_key, game_id.c_str(), "frame_limit");
     else settings.set_game_video_option(core_key, game_id.c_str(), "frame_limit", std::min(value, 3));
 }
+int x360_gpu_timing_setting(AppSettings &settings, const std::string &game_id)
+{
+    const char *core_key = AppSettings::sys_to_core_key(jsm::systems::XBOX360);
+    if (!core_key || game_id.empty()) return 0;
+    return std::clamp(settings.get_game_video_option(core_key, game_id.c_str(), "gpu_timing"), 0, 2);
+}
+void set_x360_gpu_timing_setting(AppSettings &settings, const std::string &game_id, int value)
+{
+    const char *core_key = AppSettings::sys_to_core_key(jsm::systems::XBOX360);
+    if (!core_key || game_id.empty()) return;
+    if (value <= 0) settings.clear_game_video_option(core_key, game_id.c_str(), "gpu_timing");
+    else settings.set_game_video_option(core_key, game_id.c_str(), "gpu_timing", std::min(value, 2));
+}
 // How often the display takes a frame from the window (vk_context::display_cycle_ns, read as the window
 // presents): Gamescope's frame limit shows here, 33 ms at 30 a second.
 static std::atomic<u64> g_display_cycle_ns{0};
@@ -22975,6 +22988,7 @@ static int vulkan_main(imgui_emusyne_app &app) {
             x360.frame_limit.store(xbox_frame_limit_vblanks(app.settings, jsm::systems::XBOX360, xbox_game_id(app.fsys),
                                                             app.fsys->output.display ? app.fsys->output.display->fps : 0.0),
                                    std::memory_order_relaxed);
+            x360.set_gpu_timing_game(x360_gpu_timing_setting(app.settings, xbox_game_id(app.fsys)));
         }
 #endif
         paced_refresh = paces_to_refresh ? refresh_after(frame_work_ns + 500'000 + present_lead_ns) : 0;
