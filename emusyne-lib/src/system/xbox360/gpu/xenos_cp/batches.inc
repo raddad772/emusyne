@@ -19,12 +19,19 @@ bool core::batch_full() const {
     }();
     const size_t n = commands.size();
     if (commands.queries.size() >= 4 * most) return true;
-    // Where the CPUs are told of the work once it is done (chip_waits), a renderer with nothing to do is time they wait: it gets its
-    // work in smaller pieces then. XBOX360_BATCH_LEAST=n (a test's): of n commands.
+    // Where the CPUs are told of the work once it is done (chip_waits), a render thread with nothing to record is time they wait: it gets
+    // its work in smaller pieces then, whatever the GPU still has. (Until the GPU had nothing to do either, the batches grew to 512 while
+    // the thread stood idle, and at each of Red Dead Redemption's three waits a picture their last one had all its stages to go: 5 ms.)
+    // XBOX360_BATCH_LEAST=n (a test's): of n commands; XBOX360_BATCH_EAGER=0: once the GPU has nothing to do.
+    static const bool eager = !(test_env("XBOX360_BATCH_EAGER") && test_env("XBOX360_BATCH_EAGER")[0] == '0');
     static const size_t least = test_env("XBOX360_BATCH_LEAST") ? std::clamp<size_t>(std::strtoul(test_env("XBOX360_BATCH_LEAST"), nullptr, 0), 1, 256) : size_t{64};
-    if (n < 256 && n >= least && !(n % least) && chip_waits() && !renderer_busy()) return true;
+    if (n >= least && !(n % least) && chip_waits() && !(eager ? render_thread_busy() : renderer_busy())) return true;
     if (n < 256 || (n < most && n % 256)) return false;
     return n >= most || !renderer_behind();
+}
+
+bool core::render_thread_busy() const {
+    return renderer.recorded && handed_job && !renderer.recorded(renderer.context, handed_job);
 }
 
 bool core::renderer_busy() const {
