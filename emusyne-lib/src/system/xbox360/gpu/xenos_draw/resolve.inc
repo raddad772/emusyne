@@ -97,6 +97,7 @@ bool capture_resolve(const u8 *ram, u64 ram_size, render_command &out, bool &rec
     rx1 = std::clamp(rx1, sx0, std::max(sx0, sx1));
     ry0 = std::clamp(ry0, sy0, std::max(sy0, sy1));
     ry1 = std::clamp(ry1, sy0, std::max(sy0, sy1));
+    const bool outside = rx1 <= rx0 || ry1 <= ry0;
     rx0 &= ~7;
     ry0 &= ~7;
     rx1 = (rx1 + 7) & ~7;
@@ -104,7 +105,13 @@ bool capture_resolve(const u8 *ram, u64 ram_size, render_command &out, bool &rec
     const i32 pitch_aligned = static_cast<i32>(out.reg(CTX::RB_SURFACE_INFO) & 0x3fff) & ~7;
     rx0 = std::min(rx0, pitch_aligned);
     rx1 = std::min(rx1, pitch_aligned);
-    if (rx1 <= rx0 || ry1 <= ry0) return fail(why, why_size, "a resolve rectangle left empty by its scissor", out.reg(CTX::PA_SC_WINDOW_SCISSOR_BR));
+    if (rx1 <= rx0 || ry1 <= ry0) {
+        if (!outside) return fail(why, why_size, "a resolve rectangle left empty by its surface's pitch", out.reg(CTX::RB_SURFACE_INFO));
+        // The scissor leaves none of its pixels: nothing is copied or cleared (inferred). Forza Horizon draws its picture in three strips and
+        // in each the resolves of all three, not predicated on the bins: the scissor alone keeps a strip's own.
+        report_unmodelled("xenos draw", "a resolve rectangle its scissor leaves nothing of: no copy, no clear (inferred)");
+        return true;
+    }
     out.rect_x = static_cast<u32>(rx0);
     out.rect_y = static_cast<u32>(ry0);
     out.rect_w = static_cast<u32>(rx1 - rx0);
