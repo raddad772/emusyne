@@ -68,6 +68,22 @@ void polygon_mode_tests() {
 }
 
 // Shapes the host has not.
+
+// Draws left out as they can change nothing (X::changes_nothing): depth control, mode, colour mask, counted, memory written.
+void draws_that_change_nothing() {
+    namespace X = XBOX360::XENOS;
+    constexpr u32 BOTH = 4, DEPTH_ALONE = 5, NEVER = 0x00700702, NEVER_WRITING = 0x00700706, ALWAYS_WRITING = 0x00000076;
+    check(X::changes_nothing(NEVER, DEPTH_ALONE, 0, false, false), "never, depth alone (Grand Theft Auto IV's)");
+    check(X::changes_nothing(NEVER, BOTH, 0xffff, false, false) && X::changes_nothing(NEVER_WRITING, BOTH, 0xf, false, false), "never: no colour, no depth whatever is switched on");
+    check(!X::changes_nothing(NEVER | 1, DEPTH_ALONE, 0, false, false), "never with the stencil on: its fail operations write");
+    check(!X::changes_nothing(NEVER, DEPTH_ALONE, 0, true, false), "a draw whose samples are counted");
+    check(!X::changes_nothing(NEVER, DEPTH_ALONE, 0, false, true), "one whose pixel shader writes memory");
+    check(!X::changes_nothing(ALWAYS_WRITING, DEPTH_ALONE, 0, false, false), "a clear of the depth");
+    check(X::changes_nothing(0x00000072, DEPTH_ALONE, 0xf, false, false) && X::changes_nothing(0, BOTH, 0, false, false), "neither colour nor depth written");
+    check(!X::changes_nothing(0, BOTH, 0x8, false, false) && !X::changes_nothing(0x00000072, BOTH, 0x0f00, false, false), "one component of one target written");
+    check(!X::changes_nothing(NEVER, 6, 0, false, false) && !X::changes_nothing(0, 0, 0, false, false), "a resolve, and a mode not known: left alone");
+}
+
 void shape_tests() {
     namespace X = XBOX360::XENOS;
     const auto draw = [](u32 prim, u32 count) { return count << 16 | 2 << 6 | prim; }; // (its indices its corners' numbers)
@@ -230,6 +246,7 @@ int main() {
     packet_index_tests();
     polygon_mode_tests();
     shape_tests();
+    draws_that_change_nothing();
     strip_tests();
     XBOX360::XENOS::core cp;
     cp.reset();

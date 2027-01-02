@@ -4079,6 +4079,15 @@ bool xenos_renderer::draw(X::command_list &commands, std::vector<X::ram_store> &
             static const bool covered_off = test_env("XBOX360_COVERED") && test_env("XBOX360_COVERED")[0] == '0';
             const u32 dc = c.reg(CTX::RB_DEPTHCONTROL), colorcontrol = c.reg(CTX::RB_COLORCONTROL), mode = c.reg(CTX::RB_MODECONTROL) & 7;
             const bool z_passes = !(dc & 2) || ((dc >> 4) & 7) == 7, stencil_passes = !(dc & 1) || (!(dc & 0x80) && ((dc >> 8) & 7) == 7);
+            // A rectangle that can change nothing is left out. Grand Theft Auto IV draws such ones, their depth test never passing, through
+            // the 4x view of its depth, which was carried over into that view for them and back after.
+            // XBOX360_NOTHING=0 (a test's): drawn.
+            static const bool nothing_off = test_env("XBOX360_NOTHING") && test_env("XBOX360_NOTHING")[0] == '0';
+            if (c.cover_x1 > c.cover_x0 && !c.dump && !nothing_off &&
+                X::changes_nothing(dc, mode, c.reg(CTX::RB_COLOR_MASK), c.count, c.ps && c.ps->program.memory_export)) {
+                ++nothing_draws;
+                continue;
+            }
             const bool every_pixel = !covered_off && c.cover_x1 > c.cover_x0 && z_passes && stencil_passes && !(c.reg(CTX::PA_SU_SC_MODE_CNTL) & 3) &&
                                      ((c.reg(CTX::PA_CL_CLIP_CNTL) >> 16 & 1) || vk->depth_clamp) && !(c.ps && mode != 5 && c.ps->kills) && !(colorcontrol & 0x18) &&
                                      !interpreted;

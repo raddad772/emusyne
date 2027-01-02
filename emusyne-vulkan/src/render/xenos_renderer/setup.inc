@@ -550,6 +550,7 @@ void xenos_renderer::teardown() {
     if (images_made)
         std::fprintf(stderr, "[xenos renderer] images: %llu made, %llu taken from the pool again\n", static_cast<unsigned long long>(images_made),
                      static_cast<unsigned long long>(images_reused));
+    if (nothing_draws) std::fprintf(stderr, "[xenos renderer] rectangles left out that could change nothing (no pixel passes, or none is written): %llu\n", static_cast<unsigned long long>(nothing_draws));
     if (flat_draws || stencil_fills || depth_fills)
         std::fprintf(stderr, "[xenos renderer] clears not drawn, their tiles filled: %llu; targets cleared to such tiles: %llu whole, %llu in part; stencils cleared where they lie: %llu, depths: %llu; of all these %llu while an occlusion query counted, their samples added\n",
                      static_cast<unsigned long long>(flat_draws), static_cast<unsigned long long>(fill_clears_whole), static_cast<unsigned long long>(fill_clears),
