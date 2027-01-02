@@ -3,8 +3,10 @@
 // packets as Direct3D writes them: register writes, an indirect buffer, MEM_WRITE, scratch
 // writeback, a coherency request, and a WAIT_REG_MEM that holds the ring until memory changes.
 #include <algorithm>
+#include <bit>
 #include <cstdio>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -586,6 +588,52 @@ int main() {
         check(run({B, A}, true, 6) == std::vector<u32>{17, 23, 29, 35}, "a buffer resolved twice alike a picture: its second ends it");
         check(run({B, A, C}, false, 7) == std::vector<u32>{19, 24, 29, 34}, "three buffers: once one is shown again");
         check(run({A}, false, 6).empty(), "one buffer always on display: not known");
+    }
+
+    // A resolve's rectangle and the window scissor, as a picture drawn in strips moves them: one the scissor leaves nothing of copies and clears
+    // nothing, and the machine goes on.
+    {
+        namespace X = XBOX360::XENOS;
+        const auto vs = std::make_shared<X::shader>();
+        X::UCODE::step first{};
+        first.what = X::UCODE::step::kind::vertex_fetch;
+        first.vfetch.format = 37; // k_32_32_FLOAT
+        first.vfetch.stride = 2;
+        vs->program.steps.push_back(first);
+        vs->parsed = true;
+        vs->fetch_slots = vs->fetch_parts = 1;
+        enum class outcome { stopped, nothing, recorded };
+        struct rectangle {
+            float x0, y0, x1, y1;
+        };
+        const auto corner = [&](u32 v, float x, float y) { put(0x40000 + 8 * v, std::bit_cast<u32>(x)), put(0x40004 + 8 * v, std::bit_cast<u32>(y)); };
+        X::render_command c;
+        const auto resolve = [&](const rectangle &r, i32 offset_y, u32 scissor_w, u32 scissor_h, u32 control, u32 pitch = 64) {
+            std::vector<u32> file(0x8000);
+            corner(0, r.x0, r.y0), corner(1, r.x1, r.y0), corner(2, r.x0, r.y1);
+            file[0x4800] = 0x40000 | 3, file[0x4801] = 2 | 6 << 2; // (the corners, big-endian)
+            file[X::CTX::RB_MODECONTROL] = 6;
+            file[X::CTX::RB_SURFACE_INFO] = pitch;
+            file[X::CTX::PA_SU_VTX_CNTL] = 1;
+            file[X::CTX::PA_SU_SC_MODE_CNTL] = 1u << 16;
+            file[X::CTX::PA_SC_WINDOW_OFFSET] = (static_cast<u32>(offset_y) & 0x7fff) << 16;
+            file[X::CTX::PA_SC_WINDOW_SCISSOR_TL] = 1u << 31;
+            file[X::CTX::PA_SC_WINDOW_SCISSOR_BR] = scissor_w | scissor_h << 16;
+            file[X::CTX::RB_COPY_CONTROL] = control;
+            file[X::CTX::RB_COPY_DEST_INFO] = 6u << 7 | 2;
+            file[X::CTX::RB_COPY_DEST_BASE] = 0x50000;
+            file[X::CTX::RB_COPY_DEST_PITCH] = 64 | 64 << 16;
+            bool recorded = false;
+            why[0] = 0;
+            if (!X::capture(file.data(), ram.data(), ram.size(), vs, nullptr, 3u << 16 | 2u << 6 | 8, 0, 0, c, recorded, why, sizeof why)) return outcome::stopped;
+            return recorded ? outcome::recorded : outcome::nothing;
+        };
+        constexpr u32 CONVERT = 1u << 20, CLEARS = 3u << 8;
+        check(resolve({0, 32, 64, 64}, -32, 64, 32, CONVERT) == outcome::recorded && c.rect_y == 0 && c.rect_h == 32 && c.rect_w == 64, "a strip's own resolve");
+        check(resolve({0, 0, 64, 32}, -32, 64, 32, CONVERT) == outcome::nothing, "one past the scissor's rows");
+        check(resolve({32, 0, 64, 32}, 0, 32, 32, CONVERT) == outcome::nothing, "one past the scissor's columns");
+        check(resolve({0, 0, 64, 32}, -32, 64, 32, CONVERT | CLEARS) == outcome::nothing, "one past the scissor that clears");
+        check(resolve({0, 0, 64, 32}, 0, 64, 32, CONVERT, 4) == outcome::stopped, "one its surface's pitch leaves nothing of stops");
     }
 
     // An opcode with no model stops the machine.
