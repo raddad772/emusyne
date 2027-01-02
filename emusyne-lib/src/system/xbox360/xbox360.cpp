@@ -333,6 +333,7 @@ void core::reset() {
         xenos_gpu.reset();
     }
     apply_refresh();
+    apply_gpu_timing();
     start_title_now = start_title_step::waiting;
     make_profiles_now = make_profiles_step::waiting;
     gpu_io.store(0, std::memory_order_relaxed);
@@ -1101,8 +1102,9 @@ void core::apply_poll_park() {
 }
 
 void core::apply_gpu_timing() {
+    constexpr i32 INSTANT = 1; // (0, Automatic: this computer's)
     const i32 game = gpu_timing_game.load(std::memory_order_relaxed);
-    if (const bool waits = (game ? game : gpu_timing_option.load(std::memory_order_relaxed)) == 2; xenos_gpu.cp.chip_waits_on.exchange(waits, std::memory_order_acq_rel) != waits)
+    if (const bool waits = (game ? game : gpu_timing_option.load(std::memory_order_relaxed)) != INSTANT; xenos_gpu.cp.chip_waits_on.exchange(waits, std::memory_order_acq_rel) != waits)
         std::fprintf(stderr, "[xbox360] GPU timing: %s%s (frame %llu)\n", waits ? "this computer's" : "simulated, instant", game ? " (this game's setting)" : "",
                      static_cast<unsigned long long>(frames));
 }

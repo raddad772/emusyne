@@ -27,6 +27,7 @@ bool core::type3(stream &s, u32 header, bool &held, char *why, size_t why_size) 
     static const bool packet_trace = test_env("XBOX360_RESOLVE_TRACE") && test_env("XBOX360_RESOLVE_TRACE")[0] == '3';
     if (packet_trace && tracing.load(std::memory_order_relaxed))
         std::fprintf(stderr, "[xenos cp] %.3f ms packet %02x, %u words\n", trace_ms(), opcode, count);
+    if (opcode != WAIT_REG_MEM && opcode != NOP) just_interrupted = false;
     switch (opcode) {
         case NOP:
         case ME_INIT:
@@ -109,6 +110,19 @@ bool core::type3(stream &s, u32 header, bool &held, char *why, size_t why_size) 
                 // One of the CP's own still to be written (a fence of its own, its message to a callback): passed by it, the ring's
                 // next words then wait for what it waits for; or not, and held until it is there.
                 const late_write *own = !every_poll && !resolve && !renderer_writes_later && chip_waits() ? still_to_write(at & ~3u) : nullptr;
+                // The answer to the message of the INTERRUPT just before: read on without it (answers).
+                static const bool ahead = !(test_env("XBOX360_READ_AHEAD") && test_env("XBOX360_READ_AHEAD")[0] == '0');
+                const bool asked = !answers.empty() && answers.back().at == at && (!own || own->answers < answers_asked);
+                if (ahead && opcode == WAIT_REG_MEM && chip_waits() && !resolve && !every_poll && (asked || (own && just_interrupted && !passes(gpu_swap(own->word, poll)) &&
+                                                                                                            answers.size() < ANSWERS_AHEAD && !late_interrupts.empty()))) {
+                    if (!asked) {
+                        answers.push_back({at, (info & 7) | (poll & 3) << 8, ref, mask, writes_said, interrupts_said});
+                        ++answers_asked;
+                        note_tells();
+                    }
+                    just_interrupted = false;
+                    return skip_rest();
+                }
                 if (own) {
                     v = gpu_swap(own->word, poll);
                     if (passes(v)) {
@@ -566,7 +580,8 @@ bool core::type3(stream &s, u32 header, bool &held, char *why, size_t why_size) 
                 const u64 job = std::max(waited_job, wait_all ? pending_job : queries ? ram_job : sync_job);
                 late_interrupts.push_back({job, mask, port.gpu_clocks(port.context) + (chip_waits() ? PICTURES_HOLD_MOST : hold_us * 500),
                                            static_cast<u8>(renderer.finished(renderer.context, job) ? 0 : wait_all ? 4 : queries ? ram_job_kind : sync_job_kind),
-                                           counter_now()});
+                                           counter_now(), answers_asked, ++interrupts_said});
+                just_interrupted = true;
                 note_tells();
                 return raise_late(why, why_size) && skip_rest();
             }

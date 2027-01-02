@@ -33,9 +33,10 @@ bool core::chip_waits() const {
 void core::take_chip_waits() {
     static const i32 forced = test_env("XBOX360_CHIP_WAITS") ? test_env("XBOX360_CHIP_WAITS")[0] - '0' : -1;
     const bool wanted = forced >= 0 ? forced == 1 : chip_waits_on.load(std::memory_order_relaxed);
-    if (wanted == chip_waiting || !late_writes.empty() || !event_writes.empty() || !late_interrupts.empty() || renderer_writes_later) return;
+    if (wanted == chip_waiting || !answers.empty() || !late_writes.empty() || !event_writes.empty() || !late_interrupts.empty() || renderer_writes_later) return;
     chip_waiting = wanted;
     waited_batch = false;
+    just_interrupted = false;
 }
 
 void core::chip_waited(bool everything) {
@@ -47,12 +48,12 @@ void core::chip_waited(bool everything) {
 bool core::event_write(u32 address, u32 value, char *why, size_t why_size) {
     if (!chip_waits()) return ram_write(address, value, why, why_size);
     const u64 job = commands.empty() ? handed_job : 0;
-    if (event_writes.empty() && (commands.empty() && renderer.finished(renderer.context, job))) return ram_write(address, value, why, why_size, true);
+    if (event_writes.empty() && answers.empty() && commands.empty() && renderer.finished(renderer.context, job)) return ram_write(address, value, why, why_size, true);
     u32 at = 0;
     if (!physical(address, at, why, why_size)) return false;
     if (keep_resolves && any_page_kept(at, u64{at} + 4) && !release_kept(at & ~0xfffu, (at & ~0xfffu) + 0x1000, why, why_size, 4)) return false;
     if (draw_trace && tracing.load(std::memory_order_relaxed)) std::fprintf(stderr, "[xenos cp] fence %08x = %08x (after all before it)\n", address, value);
-    event_writes.push_back({job, at, gpu_swap(value, address), port.gpu_clocks ? port.gpu_clocks(port.context) + FENCE_MOST : ~0ull});
+    event_writes.push_back({job, at, gpu_swap(value, address), port.gpu_clocks ? port.gpu_clocks(port.context) + FENCE_MOST : ~0ull, answers_asked});
     jobs_unsettled = true;
     note_tells();
     return true;
@@ -81,11 +82,12 @@ void core::apply_late_writes(bool all) {
     const auto due = [&](const late_write &w) {
         return (w.job && renderer.finished && renderer.finished(renderer.context, w.job)) || (w.deadline != ~0ull && port.gpu_clocks(port.context) >= w.deadline);
     };
-    while (!event_writes.empty() && (all || due(event_writes.front()))) {
+    while (!event_writes.empty() && event_writes.front().answers <= answers_in && (all || due(event_writes.front()))) {
         make(event_writes.front());
         event_writes.pop_front();
     }
-    while (!late_writes.empty() && (all || (late_writes.front().job && (!renderer.finished || renderer.finished(renderer.context, late_writes.front().job))))) {
+    while (!late_writes.empty() && late_writes.front().answers <= answers_in &&
+           (all || (late_writes.front().job && (!renderer.finished || renderer.finished(renderer.context, late_writes.front().job))) || (chip_waiting && !late_writes.front().job))) {
         make(late_writes.front());
         late_writes.pop_front();
     }
@@ -98,17 +100,50 @@ void core::apply_late_writes(bool all) {
     if (any && port.memory_written) port.memory_written(port.context);
 }
 
+bool core::wait_passes(u32 info, u32 value, u32 ref) {
+    switch (info & 7) {
+        case 0: return false;
+        case 1: return value < ref;
+        case 2: return value <= ref;
+        case 3: return value == ref;
+        case 4: return value != ref;
+        case 5: return value >= ref;
+        case 6: return value > ref;
+        default: return true;
+    }
+}
+
+// The answers that are in, in order: each looked for once all said before it is out.
+void core::take_answers() {
+    // (By their numbers, not by how many went: an occlusion query's event takes the CP's marks in its block out of turn.)
+    const auto said = [&](const answer &a) {
+        return (late_writes.empty() || late_writes.front().number > a.writes) && (late_interrupts.empty() || late_interrupts.front().number > a.interrupts);
+    };
+    while (!answers.empty() && said(answers.front())) {
+        const answer &a = answers.front();
+        u32 word;
+        std::memcpy(&word, port.ram + a.at, 4);
+        if (!wait_passes(a.info, gpu_swap(word, a.info >> 8) & a.mask, a.ref)) return;
+        answers.pop_front();
+        ++answers_in;
+        note_tells();
+        apply_late_writes(false);
+    }
+}
+
 bool core::raise_late(char *why, size_t why_size) {
+    take_answers();
     // The writes before them first (an INTERRUPT's callback sees them).
     hand_events();
     if (!late_writes.empty() || !event_writes.empty()) apply_late_writes(false);
-    while (!late_interrupts.empty() &&
+    while (!late_interrupts.empty() && late_interrupts.front().answers <= answers_in &&
            (!renderer.finished || renderer.finished(renderer.context, late_interrupts.front().job) ||
             (late_interrupts.front().deadline != ~0ull && port.gpu_clocks && port.gpu_clocks(port.context) >= late_interrupts.front().deadline))) {
         interrupt_raised = std::chrono::steady_clock::now();
         const u32 mask = late_interrupts.front().mask;
         // Called at its hold's end: with the CP's writes before it, its message among them.
-        for (const u64 job = late_interrupts.front().job; chip_waits() && !late_writes.empty() && late_writes.front().job <= job; late_writes.pop_front()) {
+        for (const u64 job = late_interrupts.front().job; chip_waits() && !late_writes.empty() && late_writes.front().job <= job && late_writes.front().answers <= answers_in;
+             late_writes.pop_front()) {
             u8 *p = port.ram + late_writes.front().at;
             for (u32 i = 0; i < 4; ++i) p[i] = static_cast<u8>(late_writes.front().word >> (8 * i));
         }
@@ -138,7 +173,7 @@ bool core::raise_late(char *why, size_t why_size) {
 }
 
 bool core::retry(char *why, size_t why_size) {
-    if ((!late_interrupts.empty() || !late_writes.empty() || !event_writes.empty()) && !raise_late(why, why_size)) return false;
+    if ((!late_interrupts.empty() || !late_writes.empty() || !event_writes.empty() || !answers.empty()) && !raise_late(why, why_size)) return false;
     if (!waiting) return true;
     waiting = false;
     return run(why, why_size);

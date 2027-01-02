@@ -91,6 +91,9 @@ void core::reset() {
     picture_jobs = {}, picture_new = false, picture_turn = pictures_hold_end = 0;
     late_writes.clear();
     event_writes.clear();
+    answers.clear();
+    answers_asked = answers_in = writes_said = interrupts_said = 0;
+    just_interrupted = false;
     note_tells();
     pending_job = handed_job = ram_job = data_job = sync_job = resolve_job = waited_job = 0;
     waited_batch = false;
@@ -186,10 +189,10 @@ bool core::ram_write(u32 address, u32 value, char *why, size_t why_size, bool no
                 // The CP's own: in its order with its INTERRUPTs, which wait for the same (a callback's message is there when it is called).
                 if (waited_batch || batch_has_sync()) flush_batch(3);
                 const u64 after = std::max(waited_job, sync_job);
-                if (!late_writes.empty() || !renderer.finished(renderer.context, after)) {
+                if (!late_writes.empty() || !answers.empty() || !renderer.finished(renderer.context, after)) {
                     if (draw_trace && tracing.load(std::memory_order_relaxed))
                         std::fprintf(stderr, "[xenos cp] memory write %08x = %08x (after the work the CP waited for)\n", address, value);
-                    late_writes.push_back({after, at, word});
+                    late_writes.push_back({after, at, word, ~0ull, answers_asked, ++writes_said});
                     note_tells();
                     return true;
                 }
@@ -476,7 +479,7 @@ bool core::run(char *why, size_t why_size) {
     textures.pictures_shown(flips.load(std::memory_order_acquire), front_resolves.load(std::memory_order_acquire));
 
     if (!jsm::g_ram_write_log.active()) textures.forget_reads();
-    if ((!late_interrupts.empty() || !late_writes.empty() || !event_writes.empty()) && !raise_late(why, why_size)) return false;
+    if ((!late_interrupts.empty() || !late_writes.empty() || !event_writes.empty() || !answers.empty()) && !raise_late(why, why_size)) return false;
     take_chip_waits();
     if (halted()) {
         report_unmodelled("xenos CP", "the ring written while the micro-engine is halted (CP_ME_CNTL bit 28): held");
@@ -563,6 +566,8 @@ bool core::packet(stream &s, bool &held, char *why, size_t why_size) {
     // A zero word: Xenia skips it as one word; Direct3D pads with them.
     if (header == 0) return true;
     watching_opcode = 0x100; // (a type-3 packet's own opcode below)
+    // Reading ahead, what comes due meanwhile is said, not at the next time the ring holds.
+    if (chip_waiting && tells_owed.load(std::memory_order_relaxed) && !(++packets_read & 63) && !raise_late(why, why_size)) return false;
     switch (header >> 30) {
         case 0: {
             const u32 count = ((header >> 16) & 0x3fff) + 1, base = header & 0x7fff;
