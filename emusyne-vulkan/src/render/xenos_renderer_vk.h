@@ -2170,6 +2170,7 @@ private:
     bool colour_fill(u32 format, const std::array<float, 4> &v, edram_fill &f) const;
     bool clear_filled(VkCommandBuffer cb, const target &t, const std::vector<std::pair<edram_fill, std::vector<VkRect2D>>> &fills);
     u64 flat_draws{}, fill_clears{}, fill_clears_whole{}, stencil_fills{}, depth_fills{}, fills_counted{};
+    u64 nothing_draws{}; // rectangles left out that could change nothing
     std::array<u64, 8> fills_checked{}, fills_wrong{}; // by MSAA mode, and from 4 those a scissor cut
     // Bumped where every tile's owner is forgotten (target::synced_at).
     u64 edram_generation = 1;

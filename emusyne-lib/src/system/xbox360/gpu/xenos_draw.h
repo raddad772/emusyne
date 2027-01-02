@@ -1581,6 +1581,14 @@ struct texture_index {
 [[nodiscard]] u32 plain_shape(u32 initiator);
 [[nodiscard]] std::vector<u32> closed_loops(std::span<const u32> in, u32 reset);
 [[nodiscard]] u32 index_at(std::span<const u8> bytes, u32 n, bool wide, u32 endian);
+// A draw that can change nothing, by its registers alone: no stencil (its fail operations write too), and every pixel fails the depth test
+// (never), or neither colour nor depth is written. Not one whose samples are counted or whose pixel shader writes memory.
+[[nodiscard]] constexpr bool changes_nothing(u32 depth_control, u32 mode, u32 colour_mask, bool counted, bool writes_memory) {
+    constexpr u32 STENCIL = 1, TEST = 2, TEST_AND_WRITE = 6, COLOUR_AND_DEPTH = 4, DEPTH_ALONE = 5;
+    if ((depth_control & STENCIL) || counted || writes_memory || (mode != COLOUR_AND_DEPTH && mode != DEPTH_ALONE)) return false;
+    const bool never = (depth_control & TEST) && !((depth_control >> 4) & 7);
+    return never || ((depth_control & TEST_AND_WRITE) != TEST_AND_WRITE && (mode == DEPTH_ALONE || !(colour_mask & 0xffff)));
+}
 // A part of a tessellated draw: each point's r0.xyz and r1.xyz (xenos_tessellation.h), which its vertex shader fetches from `slot`, and
 // its triangles' corners (at most 65,535). draw_as_patches: the next captures are of it, each a line loop's (12) initiator; null: none.
 // `as`: its primitive type; no corners: the points in order (a rectangle list, each with its own index).
