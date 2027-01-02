@@ -384,7 +384,8 @@ public:
     [[nodiscard]] bool batch_full() const;
     // The last batch handed over is not recorded yet, or the GPU is two behind.
     [[nodiscard]] bool renderer_behind() const;
-    [[nodiscard]] bool renderer_busy() const; // with anything handed over
+    [[nodiscard]] bool renderer_busy() const;      // with anything handed over
+    [[nodiscard]] bool render_thread_busy() const; // not through recording it
     [[nodiscard]] bool fence_can_wait() const;
     // Pending kept entries whose every page a newer resolve or the CPU has taken over, merged into one for their region
     // (hollow); a region with no page kept let go.
