@@ -294,4 +294,12 @@ const u32 xenos_edram_copy_d7m1s0_spv[] = {
 const u32 xenos_edram_copy_d7m1s1_spv[] = {
 #include "xenos_edram_copy_d7m1s1.frag.spv.inc"
 };
+
+const u32 xenos_floor_vs_spv[] = { // (one triangle over the whole viewport)
+#include "xenos_display.vert.spv.inc"
+};
+
+const u32 xenos_floor_fs_spv[] = {
+#include "xenos_floor.frag.spv.inc"
+};
 } // namespace

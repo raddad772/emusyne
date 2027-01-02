@@ -56,6 +56,7 @@ void xenos_renderer::copies_ahead() {
                 if (stencil_by_bits) made += copy_pipeline(true, msaa, VK_FORMAT_UNDEFINED, source_ms, other_kind, true) != VK_NULL_HANDLE;
                 for (const VkFormat colour : colours) made += copy_pipeline(false, msaa, colour, source_ms, other_kind) != VK_NULL_HANDLE;
             }
+    for (const u32 msaa : {0u, 1u, 2u}) floor_pipeline(msaa);
     copy_pipelines_late = copy_pipelines_late_ns = 0;
     copies_made_ahead = true;
     job_now.copies = job_now.copies_ns = 0;
@@ -145,6 +146,84 @@ VkPipeline xenos_renderer::copy_pipeline(bool depth, u32 msaa, VkFormat format, 
                      depth ? "depth" : "colour", msaa, static_cast<unsigned>(format), source_ms ? "multisampled" : "single", other_kind ? "of the other kind" : "of its kind",
                      stencil_bit ? ", a stencil bit" : "");
     return copy_pipelines[key] = p;
+}
+
+VkPipeline xenos_renderer::floor_pipeline(u32 msaa) {
+    if (floor_pipelines[msaa]) return floor_pipelines[msaa];
+    const std::array<std::span<const u32>, 2> code{std::span<const u32>(xenos_floor_vs_spv), std::span<const u32>(xenos_floor_fs_spv)};
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    for (u32 i = 0; i < 2; ++i) {
+        VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        mi.codeSize = code[i].size_bytes();
+        mi.pCode = code[i].data();
+        if (!floor_modules[i] && vkCreateShaderModule(device, &mi, nullptr, &floor_modules[i]) != VK_SUCCESS) return VK_NULL_HANDLE;
+        stages[i] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT, floor_modules[i], "main", nullptr};
+    }
+    VkPipelineVertexInputStateCreateInfo vertex{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    viewport.viewportCount = viewport.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    raster.polygonMode = VK_POLYGON_MODE_FILL;
+    raster.cullMode = VK_CULL_MODE_NONE;
+    raster.lineWidth = 1.0f;
+    const VkPipelineMultisampleStateCreateInfo multisample = multisample_of(vk, msaa);
+    VkPipelineDepthStencilStateCreateInfo depth_stencil{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    VkPipelineColorBlendAttachmentState attachment{};
+    attachment.blendEnable = VK_TRUE;
+    attachment.srcColorBlendFactor = attachment.dstColorBlendFactor = attachment.srcAlphaBlendFactor = attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    attachment.colorBlendOp = attachment.alphaBlendOp = VK_BLEND_OP_MAX;
+    attachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
+    VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    blend.attachmentCount = 1;
+    blend.pAttachments = &attachment;
+    const VkDynamicState dynamic_states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dynamic.dynamicStateCount = 2;
+    dynamic.pDynamicStates = dynamic_states;
+    VkGraphicsPipelineCreateInfo gi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    gi.stageCount = 2;
+    gi.pStages = stages;
+    gi.pVertexInputState = &vertex;
+    gi.pInputAssemblyState = &assembly;
+    gi.pViewportState = &viewport;
+    gi.pRasterizationState = &raster;
+    gi.pMultisampleState = &multisample;
+    gi.pDepthStencilState = &depth_stencil;
+    gi.pColorBlendState = &blend;
+    gi.pDynamicState = &dynamic;
+    gi.layout = copy_layout;
+    gi.renderPass = colour_pass(color_format(3), msaa);
+    if (!gi.renderPass || vkCreateGraphicsPipelines(device, pipeline_cache, 1, &gi, nullptr, &floor_pipelines[msaa]) != VK_SUCCESS) return floor_pipelines[msaa] = VK_NULL_HANDLE;
+    return floor_pipelines[msaa];
+}
+
+void xenos_renderer::floor_target(VkCommandBuffer cb, target &t) {
+    const i32 x0 = std::max(t.below_x0, 0), y0 = std::max(t.below_y0, 0), x1 = std::min(t.below_x1, static_cast<i32>(t.width)), y1 = std::min(t.below_y1, static_cast<i32>(t.height));
+    t.below_x0 = t.below_y0 = t.below_x1 = t.below_y1 = 0;
+    if (x1 <= x0 || y1 <= y0) return;
+    VkExtent2D extent{t.width, t.height};
+    const VkPipeline p = floor_pipeline(t.msaa);
+    const VkFramebuffer fb = p ? own_framebuffer(t, extent) : VK_NULL_HANDLE;
+    if (!fb) {
+        report_unmodelled("xenos renderer", "a 2:10:10:10 float target that may hold less than 0 after blending: read as it is (nothing could be drawn over it here)");
+        return;
+    }
+    ++floored;
+    VkRenderPassBeginInfo rbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    rbi.renderPass = colour_pass(t.img.format, t.msaa);
+    rbi.framebuffer = fb;
+    rbi.renderArea = {{x0, y0}, {static_cast<u32>(x1 - x0), static_cast<u32>(y1 - y0)}};
+    vkCmdBeginRenderPass(cb, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+    const VkViewport viewport{static_cast<float>(x0), static_cast<float>(y0), static_cast<float>(x1 - x0), static_cast<float>(y1 - y0), 0.0f, 1.0f};
+    vkCmdSetViewport(cb, 0, 1, &viewport);
+    vkCmdSetScissor(cb, 0, 1, &rbi.renderArea);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
+    command_recording::forget_state(cb);
+    vkCmdDraw(cb, 3, 1, 0, 0);
+    vkCmdEndRenderPass(cb);
+    phase(PHASE_OTHER);
 }
 
 VkImageView xenos_renderer::stencil_view(const target &t) {
@@ -847,6 +926,8 @@ void xenos_renderer::edram_sync(VkCommandBuffer cb, target &t, i32 x0, i32 y0, i
         phase(note);
     }
     report_unmodelled("xenos renderer", "EDRAM shared: a target's tiles another target at overlapping EDRAM wrote last, copied in before it is used");
+    for (const auto &[from, regions] : copies)
+        if (target &u = targets.find(from)->second; u.below_x1) floor_target(cb, u);
     const VkImageLayout kept = t.depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     const VkAccessFlags kept_access = t.depth ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
                                               : VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;

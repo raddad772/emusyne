@@ -550,6 +550,7 @@ void xenos_renderer::teardown() {
     if (images_made)
         std::fprintf(stderr, "[xenos renderer] images: %llu made, %llu taken from the pool again\n", static_cast<unsigned long long>(images_made),
                      static_cast<unsigned long long>(images_reused));
+    if (floored) std::fprintf(stderr, "[xenos renderer] 2:10:10:10 float targets held to at least 0 before they were read: %llu\n", static_cast<unsigned long long>(floored));
     if (nothing_draws) std::fprintf(stderr, "[xenos renderer] rectangles left out that could change nothing (no pixel passes, or none is written): %llu\n", static_cast<unsigned long long>(nothing_draws));
     if (flat_draws || stencil_fills || depth_fills)
         std::fprintf(stderr, "[xenos renderer] clears not drawn, their tiles filled: %llu; targets cleared to such tiles: %llu whole, %llu in part; stencils cleared where they lie: %llu, depths: %llu; of all these %llu while an occlusion query counted, their samples added\n",
@@ -743,6 +744,10 @@ void xenos_renderer::teardown() {
     for (auto &[key, p] : copy_pipelines)
         if (p) vkDestroyPipeline(device, p, nullptr);
     copy_pipelines.clear();
+    for (VkPipeline &p : floor_pipelines)
+        if (p) vkDestroyPipeline(device, std::exchange(p, VK_NULL_HANDLE), nullptr);
+    for (VkShaderModule &m : floor_modules)
+        if (m) vkDestroyShaderModule(device, std::exchange(m, VK_NULL_HANDLE), nullptr);
     for (VkShaderModule &m : copy_modules)
         if (m) vkDestroyShaderModule(device, std::exchange(m, VK_NULL_HANDLE), nullptr);
     if (copy_layout) vkDestroyPipelineLayout(device, std::exchange(copy_layout, VK_NULL_HANDLE), nullptr);

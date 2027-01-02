@@ -2892,6 +2892,7 @@ bool xenos_renderer::draw(X::command_list &commands, std::vector<X::ram_store> &
                 phase(PHASE_OTHER);
                 ++times.pass_ends[0];
             }
+            if (t && t->below_x1) floor_target(cb, *t);
             // A resolve through a view: the one other colour target that wrote all the rectangle's tiles last and holds them at
             // the same places as the surface resolved (the same base and tiles a row, neither 64-bit: a 640x360 4x surface over a
             // 1280x720 one's EDRAM, or the same samples as another format's words). The resolve only reads, so the tiles stay that
@@ -2929,6 +2930,7 @@ bool xenos_renderer::draw(X::command_list &commands, std::vector<X::ram_store> &
                     }
                 if (const auto found = one ? targets.find(owner) : targets.end(); found != targets.end()) {
                     target &u = found->second;
+                    if (u.below_x1) floor_target(cb, u);
                     const u32 utw = tile_width(u.msaa, false);
                     const u32 sx = t->msaa == 2 ? 2 : 1, sy = t->msaa ? 2 : 1, usx = u.msaa == 2 ? 2 : 1, usy = u.msaa ? 2 : 1;
                     if (!u.depth && !wide_target(false, u.format) && u.base % EDRAM_TILES == t->base % EDRAM_TILES && (u.pitch + utw - 1) / utw == per_row &&
@@ -4087,6 +4089,14 @@ bool xenos_renderer::draw(X::command_list &commands, std::vector<X::ram_store> &
                 X::changes_nothing(dc, mode, c.reg(CTX::RB_COLOR_MASK), c.count, c.ps && c.ps->program.memory_export)) {
                 ++nothing_draws;
                 continue;
+            }
+            for (u32 left = c.color_targets(); left; left &= left - 1) {
+                const u32 i = static_cast<u32>(std::countr_zero(left));
+                if (target *const to = ts[i]; to && (to->format == 3 || to->format == 0xc) && below_zero(c.reg(CTX::blend_control(i)))) {
+                    const bool none = !to->below_x1;
+                    to->below_x0 = none ? rx0 : std::min(to->below_x0, rx0), to->below_y0 = none ? ry0 : std::min(to->below_y0, ry0);
+                    to->below_x1 = std::max(to->below_x1, rx1), to->below_y1 = std::max(to->below_y1, ry1);
+                }
             }
             const bool every_pixel = !covered_off && c.cover_x1 > c.cover_x0 && z_passes && stencil_passes && !(c.reg(CTX::PA_SU_SC_MODE_CNTL) & 3) &&
                                      ((c.reg(CTX::PA_CL_CLIP_CNTL) >> 16 & 1) || vk->depth_clamp) && !(c.ps && mode != 5 && c.ps->kills) && !(colorcontrol & 0x18) &&

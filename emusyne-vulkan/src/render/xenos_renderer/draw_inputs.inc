@@ -111,6 +111,11 @@ void fetch_fast_of(const u32 *fetch, u8 *to, u32 slots, u32 nudged) {
 
 i32 signed15(u32 v) { return static_cast<i32>(v << 17) >> 17; }
 
+// By RB_BLENDCONTROL: the draw's colour is added to all the target holds (ADD, the destination by ONE); and whether the sum can be below 0
+// where the chip holds 0 (so, or a difference of the two).
+constexpr bool adds(u32 blend) { return ((blend >> 5) & 7) == 0 && ((blend >> 8) & 0x1f) == 1; }
+constexpr bool below_zero(u32 blend) { return adds(blend) || ((blend >> 5) & 7) == 1 || ((blend >> 5) & 7) == 4; }
+
 // A draw's constants block, at `k` (mapped, write-combined: written once, in order, never read): what its shaders read of the
 // constants, the fetch constants and what the renderer adds.
 void write_constants(u8 *k, const X::render_command &c, const u32 *vertex_base, const u32 *binding, bool gamma_as_linear, bool nudged, bool open_layouts) {
@@ -159,7 +164,11 @@ void write_constants(u8 *k, const X::render_command &c, const u32 *vertex_base, 
             const u32 g = (c.reg(CTX::color_info(i)) >> 16) & 0xf;
             // (An 8:8:8:8 gamma target held linear, gamma_as_linear: clamped as unsigned normalised, encoded
             // on its way into EDRAM's bytes.)
-            clamped |= (g == 2 || (g == 1 && gamma_as_linear) ? 1u : g == 3 || g == 0xc ? 0x10u : g == 4 || g == 5 ? 0x100u : g == 1 ? 0x1000u : 0u) << i;
+            // (A 7e3 target that a draw's colour is added to holds at least 0 after that, not the colour: Grand Theft Auto IV adds a
+            // light's haze up to the back of a ball around it, then takes the haze up to its front away by adding a negative colour.
+            // Held at 0, that took nothing, and the ball showed as a disc with a sharp edge. So -32 to 32, as the fixed-point ones.)
+            const bool added = adds(c.reg(CTX::blend_control(i)));
+            clamped |= (g == 2 || (g == 1 && gamma_as_linear) ? 1u : g == 3 || g == 0xc ? added ? 0x100u : 0x10u : g == 4 || g == 5 ? 0x100u : g == 1 ? 0x1000u : 0u) << i;
         }
         std::memcpy(k + CLAMP_AT, &clamped, 4);
     }
